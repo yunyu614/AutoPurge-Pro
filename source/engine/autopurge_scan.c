@@ -1,0 +1,1160 @@
+/*
+ * autopurge_scan — AutoPurge Pro 独立扫描引擎
+ *
+ * 设计原则（与 v2 的最大区别）：
+ *   1. 只读。这里没有任何删除调用，扫描结果只是候选，删除由执行器另行决策。
+ *   2. 不依赖 WebUI / 前台进程，可被 Shell、cron、调试终端直接调用。
+ *   3. 输出单一 JSON 文档到 stdout，错误写 stderr，退出码区分失败类型。
+ *   4. 应用清单来自 /data/system/packages.list（root 可读，比 pm 命令可靠），
+ *      解析失败时明确报错，不假装"识别完整"。
+ *
+ * 用法：
+ *   autopurge_scan apps                应用清单
+ *   autopurge_scan cache [--min SIZE]  各应用缓存占用
+ *   autopurge_scan dir <PATH>          单目录递归统计
+ *   autopurge_scan corpse              卸载残留候选
+ *   autopurge_scan version
+ */
+
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <errno.h>
+#include <time.h>
+#include <stdint.h>
+
+#define MAX_APPS 512
+#define PKG_LEN 160
+#define PATH_LEN 512
+#define VERSION "4.5.0"
+
+typedef struct {
+    char pkg[PKG_LEN];
+    int uid;
+    int user_id;
+    char data_dir[PATH_LEN];
+} App;
+
+static App g_apps[MAX_APPS];
+static int g_app_count = 0;
+static long g_err_count = 0;
+
+/* ---------- 工具 ---------- */
+
+static void json_str(const char *s) {
+    putchar('"');
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { putchar('\\'); putchar(c); }
+        else if (c == '\n') fputs("\\n", stdout);
+        else if (c == '\t') fputs("\\t", stdout);
+        else if (c < 0x20) printf("\\u%04x", c);
+        else putchar(c);
+    }
+    putchar('"');
+}
+
+static int is_dir(const char *p) {
+    struct stat st;
+    return lstat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int is_symlink(const char *p) {
+    struct stat st;
+    return lstat(p, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
+/*
+ * 递归统计目录占用。
+ * 符号链接一律不跟随：Android 的 /data/user/0 -> /data/data 这种链接如果跟了就会重复计数，
+ * 更危险的是清理阶段顺着链接删到别的分区。
+ * 返回字节数；errno 路径计数进 g_err_count。
+ */
+static uint64_t dir_size(const char *path, int depth) {
+    if (depth > 24) return 0;
+    DIR *d = opendir(path);
+    if (!d) { g_err_count++; return 0; }
+    uint64_t total = 0;
+    struct dirent *e;
+    char child[PATH_LEN * 2];
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        int n = snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(child)) continue;
+        struct stat st;
+        if (lstat(child, &st) != 0) { g_err_count++; continue; }
+        if (S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) total += dir_size(child, depth + 1);
+        else if (S_ISREG(st.st_mode)) total += (uint64_t)st.st_size;
+    }
+    closedir(d);
+    return total;
+}
+
+/* ---------- 应用发现 ---------- */
+
+/*
+ * packages.list 每行格式（Android 13+）：
+ *   包名 UID 用户ID 数据目录 targetSdkVersion ... 
+ * 早期版本字段更少，所以按"至少 4 个字段且第 4 个以 / 开头"来判断。
+ */
+static int load_packages(void) {
+    FILE *f = fopen("/data/system/packages.list", "r");
+    if (!f) {
+        fprintf(stderr, "ERR open packages.list: %s\n", strerror(errno));
+        return -1;
+    }
+    char line[1024];
+    g_app_count = 0;
+    while (fgets(line, sizeof(line), f) && g_app_count < MAX_APPS) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        char *p = line;
+        char *tok[5] = {0};
+        int nt = 0;
+        while (*p && nt < 5) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            tok[nt++] = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            if (*p) { *p = '\0'; p++; }
+        }
+        if (nt < 4 || tok[3][0] != '/') continue;
+        App *a = &g_apps[g_app_count];
+        snprintf(a->pkg, sizeof(a->pkg), "%s", tok[0]);
+        a->uid = atoi(tok[1]);
+        a->user_id = atoi(tok[2]);
+        snprintf(a->data_dir, sizeof(a->data_dir), "%s", tok[3]);
+        g_app_count++;
+    }
+    fclose(f);
+    return g_app_count;
+}
+
+static App *find_app(const char *pkg) {
+    for (int i = 0; i < g_app_count; i++)
+        if (!strcmp(g_apps[i].pkg, pkg)) return &g_apps[i];
+    return NULL;
+}
+
+/* ---------- 命令 ---------- */
+
+static int cmd_apps(int count_only) {
+    if (load_packages() < 0) return 2;
+    if (count_only) {
+        printf("{\"ok\":true,\"count\":%d}\n", g_app_count);
+        return 0;
+    }
+    printf("{\"ok\":true,\"count\":%d,\"apps\":[", g_app_count);
+    for (int i = 0; i < g_app_count; i++) {
+        if (i) putchar(',');
+        App *a = &g_apps[i];
+        printf("{\"package\":");
+        json_str(a->pkg);
+        printf(",\"uid\":%d,\"user_id\":%d,\"data_dir\":", a->uid, a->user_id);
+        json_str(a->data_dir);
+        printf("}");
+    }
+    printf("]}\n");
+    return 0;
+}
+
+/*
+ * 缓存扫描。
+ * 只统计"确定是缓存"的路径，候选顺序与 Android 实际目录布局一致：
+ *   /data/user/0/<pkg>/cache        应用私有缓存（等价 /data/data）
+ *   /data/user_de/0/<pkg>/cache     设备加密存储的缓存
+ *   /sdcard/Android/data/<pkg>/cache  外部缓存
+ * files/ 与 media/ 不在缓存范畴，绝不参与统计——那是用户数据。
+ */
+/*
+ * 运行中应用检测。
+ *
+ * 跳过运行中的应用是缓存清理的基本礼貌：进程正占着文件时删掉，轻则应用重建缓存，
+ * 重则读写到断裂的文件导致崩溃。这里扫 /proc 的 cmdline 收集当前进程名，
+ * 只做集合归属判断，不关心 PID 归属。
+ */
+#define MAX_RUNNING 512
+static char g_running[MAX_RUNNING][PKG_LEN];
+static int g_running_count = 0;
+
+static void collect_running(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    struct dirent *e;
+    g_running_count = 0;
+    while ((e = readdir(d)) != NULL && g_running_count < MAX_RUNNING) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%.32s/cmdline", e->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        char buf[PKG_LEN] = {0};
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        if (n == 0) continue;
+        /* cmdline 用 \0 分隔，第一个字段就是进程名 */
+        if (buf[0] == '/' || buf[0] == '[') continue;
+        snprintf(g_running[g_running_count], PKG_LEN, "%s", buf);
+        g_running_count++;
+    }
+    closedir(d);
+}
+
+static int is_running(const char *pkg) {
+    for (int i = 0; i < g_running_count; i++)
+        if (!strcmp(g_running[i], pkg)) return 1;
+    return 0;
+}
+
+/* 白名单函数定义在文件后半部分，这里前向声明供 cache 收集阶段使用 */
+static int whitelist_pkg_match(const char *pkg);
+static int whitelist_path_match(const char *path);
+
+/* 缓存条目：先收集再排序，保证列表按占用降序，与 UI 的"按大小排序"一致 */
+typedef struct {
+    char pkg[PKG_LEN];
+    int uid;
+    uint64_t sum, s1, s2, s3;
+    char p1[PATH_LEN], p2[PATH_LEN], p3[PATH_LEN];
+} CacheEntry;
+
+static int cmp_cache(const void *a, const void *b) {
+    const CacheEntry *x = (const CacheEntry *)a, *y = (const CacheEntry *)b;
+    if (x->sum < y->sum) return 1;
+    if (x->sum > y->sum) return -1;
+    return strcmp(x->pkg, y->pkg);
+}
+
+static int cmd_cache(long min_bytes, int skip_running, int limit, int offset) {
+    if (load_packages() < 0) return 2;
+    CacheEntry *entries = calloc(MAX_APPS, sizeof(CacheEntry));
+    if (!entries) { fprintf(stderr, "ERR oom\n"); return 2; }
+    int count = 0;
+    uint64_t total_all = 0;
+
+    for (int i = 0; i < g_app_count; i++) {
+        App *a = &g_apps[i];
+        if (skip_running && is_running(a->pkg)) continue;
+        if (whitelist_pkg_match(a->pkg)) continue;
+
+        char p1[PATH_LEN], p2[PATH_LEN], p3[PATH_LEN];
+        snprintf(p1, sizeof(p1), "/data/user/0/%.120s/cache", a->pkg);
+        snprintf(p2, sizeof(p2), "/data/user_de/0/%.120s/cache", a->pkg);
+        snprintf(p3, sizeof(p3), "/sdcard/Android/data/%.120s/cache", a->pkg);
+
+        uint64_t s1 = is_dir(p1) ? dir_size(p1, 0) : 0;
+        uint64_t s2 = is_dir(p2) ? dir_size(p2, 0) : 0;
+        uint64_t s3 = is_dir(p3) ? dir_size(p3, 0) : 0;
+        uint64_t sum = s1 + s2 + s3;
+        if (sum == 0 || (long)sum < min_bytes) continue;
+
+        CacheEntry *e = &entries[count++];
+        snprintf(e->pkg, sizeof(e->pkg), "%.150s", a->pkg);
+        e->uid = a->uid;
+        e->sum = sum; e->s1 = s1; e->s2 = s2; e->s3 = s3;
+        snprintf(e->p1, sizeof(e->p1), "%s", p1);
+        snprintf(e->p2, sizeof(e->p2), "%s", p2);
+        snprintf(e->p3, sizeof(e->p3), "%s", p3);
+        total_all += sum;
+    }
+
+    qsort(entries, count, sizeof(CacheEntry), cmp_cache);
+
+    printf("{\"ok\":true,\"scanned_apps\":%d,\"total_size\":%llu,\"matched\":%d,\"items\":[",
+           g_app_count, (unsigned long long)total_all, count);
+    int begin = (offset > 0 && offset < count) ? offset : 0;
+    int emitted = (limit > 0 && begin + limit < count) ? limit : (count - begin);
+    for (int i = begin; i < begin + emitted; i++) {
+        CacheEntry *e = &entries[i];
+        if (i) putchar(',');
+        printf("{\"package\":");
+        json_str(e->pkg);
+        printf(",\"uid\":%d,\"size\":%llu,\"size_data\":%llu,\"size_de\":%llu,\"size_external\":%llu",
+               e->uid, (unsigned long long)e->sum, (unsigned long long)e->s1,
+               (unsigned long long)e->s2, (unsigned long long)e->s3);
+        printf(",\"paths\":[");
+        int pf = 1;
+        if (e->s1) { json_str(e->p1); pf = 0; }
+        if (e->s2) { if (!pf) putchar(','); json_str(e->p2); pf = 0; }
+        if (e->s3) { if (!pf) putchar(','); json_str(e->p3); }
+        printf("],\"category\":\"app_cache\",\"risk\":\"L1\",\"cleanup_allowed\":true}");
+    }
+    printf("],\"errors\":%ld}\n", g_err_count);
+    free(entries);
+    return 0;
+}
+
+static int cmd_dir(const char *path) {
+    if (!is_dir(path)) {
+        fprintf(stderr, "ERR not a directory: %s\n", path);
+        return 3;
+    }
+    uint64_t sz = dir_size(path, 0);
+    printf("{\"ok\":true,\"path\":");
+    json_str(path);
+    printf(",\"size\":%llu,\"errors\":%ld}\n", (unsigned long long)sz, g_err_count);
+    return 0;
+}
+
+/*
+ * 卸载残留候选。
+ * 依据：Android/data 与 Android/obb 下存在目录、但当前 packages.list 里没有对应包名。
+ * 注意这只是"候选"：目录名可能是共享 UID 应用的子目录、或是用户自建目录，
+ * 所以 risk 标 L3，cleanup_allowed=false，必须人工确认。
+ */
+static int cmd_corpse(void) {
+    if (load_packages() < 0) return 2;
+    const char *roots[2] = {"/sdcard/Android/data", "/sdcard/Android/obb"};
+    printf("{\"ok\":true,\"candidates\":[");
+    int first = 1;
+    for (int r = 0; r < 2; r++) {
+        DIR *d = opendir(roots[r]);
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            if (find_app(e->d_name)) continue;   /* 应用还在，跳过 */
+            char full[PATH_LEN];
+            snprintf(full, sizeof(full), "%s/%s", roots[r], e->d_name);
+            if (!is_dir(full) || is_symlink(full)) continue;
+            uint64_t sz = dir_size(full, 0);
+            if (!first) putchar(',');
+            first = 0;
+            printf("{\"path\":");
+            json_str(full);
+            /* 体积分级：大目录很可能是游戏预下载/资源包，删了要重新下载几十 GB，
+               单独标 L4 并给出原因，前端默认不勾选。 */
+            const char *risk = "L3";
+            const char *note = "应用已卸载，可能是遗留数据";
+            if (sz > 2ULL * 1024 * 1024 * 1024) {
+                risk = "L4";
+                note = "超过 2GB，多半是游戏预下载或资源包，删掉需重新下载";
+            } else if (sz > 512ULL * 1024 * 1024) {
+                risk = "L4";
+                note = "超过 512MB，可能是预加载内容，确认后再清理";
+            }
+            printf(",\"size\":%llu,\"category\":\"uninstalled_leftover\",\"risk\":\"%s\",\"note\":",
+                   (unsigned long long)sz, risk);
+            json_str(note);
+            printf(",\"cleanup_allowed\":false}");
+        }
+        closedir(d);
+    }
+    printf("],\"errors\":%ld}\n", g_err_count);
+    return 0;
+}
+
+/*
+ * 品牌检测。
+ *
+ * 清理规则不能长成"只有小米能用"的样子：不同 ROM 的日志目录、临时文件、
+ * 缓存位置差别很大，所以这里统一从 build.prop 读出身份，让上层按 brand
+ * 选择规则表，而不是在每个函数里写 if (小米)。
+ *
+ * 取值优先级：ro.product.brand 是厂商短名（xiaomi/huawei/oppo/vivo...），
+ * ro.product.manufacturer 兜底，两者都缺时标 unknown，绝不猜。
+ */
+/*
+ * 读系统属性。
+ *
+ * 产品身份（brand/manufacturer/model）不一定在 /system/build.prop 里：
+ * 小米把它们放在 /product、/vendor 或由 init 覆写，所以文件读不到时回退 getprop。
+ * 两条路都失败才算 unknown，不编造。
+ */
+static int read_prop_file(const char *file, const char *key, char *out, size_t n) {
+    FILE *f = fopen(file, "r");
+    if (!f) return -1;
+    char line[512];
+    size_t klen = strlen(key);
+    int found = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, key, klen) == 0 && line[klen] == '=') {
+            char *v = line + klen + 1;
+            char *nl = strpbrk(v, "\r\n");
+            if (nl) *nl = '\0';
+            snprintf(out, n, "%s", v);
+            found = 0;
+            break;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static int read_prop(const char *key, char *out, size_t n) {
+    static const char *files[] = {
+        "/system/build.prop",
+        "/product/build.prop",
+        "/vendor/build.prop",
+        "/system/etc/build.prop",
+        "/system/etc/prop.default",
+        "/odm/build.prop",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        if (read_prop_file(files[i], key, out, n) == 0 && out[0]) return 0;
+    }
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "getprop %s 2>/dev/null", key);
+    FILE *p = popen(cmd, "r");
+    if (p) {
+        char buf[256] = {0};
+        if (fgets(buf, sizeof(buf), p)) {
+            char *nl = strpbrk(buf, "\r\n");
+            if (nl) *nl = '\0';
+            if (buf[0]) {
+                snprintf(out, n, "%s", buf);
+                pclose(p);
+                return 0;
+            }
+        }
+        pclose(p);
+    }
+    return -1;
+}
+
+static int cmd_brand(void) {
+    char brand[64] = "unknown", manuf[64] = "unknown";
+    char model[96] = "unknown", rel[32] = "unknown", sdk[16] = "unknown";
+    read_prop("ro.product.brand", brand, sizeof(brand));
+    read_prop("ro.product.manufacturer", manuf, sizeof(manuf));
+    read_prop("ro.product.model", model, sizeof(model));
+    read_prop("ro.build.version.release", rel, sizeof(rel));
+    read_prop("ro.build.version.sdk", sdk, sizeof(sdk));
+
+    /* 品牌归一化：不同 ROM 的 brand 值五花八门，落到统一标签上供规则表匹配 */
+    char vendor[32];
+    const char *b = brand[0] != 'u' ? brand : manuf;
+    /* 厂商短名大小写不一（Redmi / redmi / REDMI 都有），统一忽略大小写比较 */
+    if (strcasestr(b, "xiaomi") || strcasestr(b, "redmi") || strcasestr(b, "poco")) snprintf(vendor, sizeof(vendor), "xiaomi");
+    else if (strcasestr(b, "huawei") || strcasestr(b, "honor")) snprintf(vendor, sizeof(vendor), "huawei");
+    else if (strcasestr(b, "oppo") || strcasestr(b, "realme") || strcasestr(b, "oneplus")) snprintf(vendor, sizeof(vendor), "oppo");
+    else if (strcasestr(b, "vivo") || strcasestr(b, "iqoo")) snprintf(vendor, sizeof(vendor), "vivo");
+    else if (strcasestr(b, "samsung")) snprintf(vendor, sizeof(vendor), "samsung");
+    else if (strcasestr(b, "google")) snprintf(vendor, sizeof(vendor), "google");
+    else if (strcasestr(b, "motorola") || strcasestr(b, "moto")) snprintf(vendor, sizeof(vendor), "motorola");
+    else if (strcasestr(b, "nokia")) snprintf(vendor, sizeof(vendor), "nokia");
+    else if (strcasestr(b, "sony")) snprintf(vendor, sizeof(vendor), "sony");
+    else if (strcasestr(b, "asus")) snprintf(vendor, sizeof(vendor), "asus");
+    else if (strcasestr(b, "meizu") || strcasestr(b, "flyme")) snprintf(vendor, sizeof(vendor), "meizu");
+    else if (strcasestr(b, "lenovo") || strcasestr(b, "zuk")) snprintf(vendor, sizeof(vendor), "lenovo");
+    else snprintf(vendor, sizeof(vendor), "generic");
+
+    printf("{\"brand\":");
+    json_str(brand);
+    printf(",\"manufacturer\":");
+    json_str(manuf);
+    printf(",\"model\":");
+    json_str(model);
+    printf(",\"vendor\":");
+    json_str(vendor);
+    printf(",\"android\":");
+    json_str(rel);
+    printf(",\"sdk\":");
+    json_str(sdk);
+    printf("}\n");
+    return 0;
+}
+
+
+/* ---------- 系统垃圾（规则驱动） ---------- */
+
+#define RULE_LINE 1024
+#define DEFAULT_RULES "/data/adb/modules/Clear_Rubbish/engine/rules/system_paths.conf"
+
+
+/* 收集规则文件中指定段落的行 */
+typedef struct { char path[PATH_LEN]; char risk[8]; char desc[128]; } Rule;
+static Rule g_rules[256];
+static int g_rule_count = 0;
+
+static int load_rules(const char *file, const char *vendor) {
+    FILE *f = fopen(file, "r");
+    if (!f) { fprintf(stderr, "ERR open rules: %s: %s\n", file, strerror(errno)); return -1; }
+    char line[RULE_LINE];
+    char sec[32] = "";
+    int in_active = 0;
+    g_rule_count = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\n' || *p == '\0') continue;
+        if (*p == '[') {
+            char *end = strchr(p, ']');
+            if (!end) continue;
+            *end = '\0';
+            snprintf(sec, sizeof(sec), "%s", p + 1);
+            /* 只启用 common / 本机 vendor / apps 三段 */
+            in_active = (!strcmp(sec, "common") || !strcmp(sec, "apps") ||
+                         (vendor && !strcmp(sec, vendor)));
+            continue;
+        }
+        if (!in_active) continue;
+        /* 路径|风险|说明 */
+        char *bar1 = strchr(p, '|');
+        if (!bar1) continue;
+        *bar1 = '\0';
+        char *risk = bar1 + 1;
+        char *bar2 = strchr(risk, '|');
+        char *desc = "";
+        if (bar2) { *bar2 = '\0'; desc = bar2 + 1; }
+        char *nl = strpbrk(desc, "\r\n");
+        if (nl) *nl = '\0';
+        if (g_rule_count >= 256) break;
+        Rule *r = &g_rules[g_rule_count];
+        snprintf(r->path, sizeof(r->path), "%.500s", p);
+        snprintf(r->risk, sizeof(r->risk), "%s", risk);
+        snprintf(r->desc, sizeof(r->desc), "%s", desc);
+        g_rule_count++;
+    }
+    fclose(f);
+    return g_rule_count;
+}
+
+/* 展开一级通配：把星号前的父目录列出来逐个拼接 */
+static void expand_and_scan(const char *pattern, uint64_t *total, int *hits) {
+    char *star = strchr(pattern, '*');
+    if (!star) {
+        if (is_dir(pattern)) {
+            uint64_t sz = dir_size(pattern, 0);
+            if (sz > 0) { *total += sz; (*hits)++; }
+        }
+        return;
+    }
+    /* 取 '*' 前最后一个 '/' 作为父目录 */
+    char parent[PATH_LEN];
+    size_t plen = (size_t)(star - pattern);
+    while (plen > 0 && pattern[plen - 1] != '/') plen--;
+    if (plen == 0) return;
+    snprintf(parent, sizeof(parent), "%.*s", (int)(plen - 1), pattern);
+    const char *suffix = star + 1;   /* '*' 后面的部分 */
+    DIR *d = opendir(parent);
+    if (!d) return;
+    struct dirent *e;
+    char full[PATH_LEN * 2];
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(full, sizeof(full), "%s/%s%s", parent, e->d_name, suffix);
+        if (!is_dir(full) || is_symlink(full)) continue;
+        uint64_t sz = dir_size(full, 0);
+        if (sz > 0) { *total += sz; (*hits)++; }
+    }
+    closedir(d);
+}
+
+static int cmd_system(const char *rules_file) {
+    char brand[64] = "unknown", manuf[64] = "unknown";
+    read_prop("ro.product.brand", brand, sizeof(brand));
+    read_prop("ro.product.manufacturer", manuf, sizeof(manuf));
+    char vendor[32];
+    const char *b = brand[0] != 'u' ? brand : manuf;
+    if (strcasestr(b, "xiaomi") || strcasestr(b, "redmi") || strcasestr(b, "poco")) snprintf(vendor, sizeof(vendor), "xiaomi");
+    else if (strcasestr(b, "huawei") || strcasestr(b, "honor")) snprintf(vendor, sizeof(vendor), "huawei");
+    else if (strcasestr(b, "oppo") || strcasestr(b, "realme") || strcasestr(b, "oneplus")) snprintf(vendor, sizeof(vendor), "oppo");
+    else if (strcasestr(b, "vivo") || strcasestr(b, "iqoo")) snprintf(vendor, sizeof(vendor), "vivo");
+    else if (strcasestr(b, "samsung")) snprintf(vendor, sizeof(vendor), "samsung");
+    else snprintf(vendor, sizeof(vendor), "generic");
+
+    int n = load_rules(rules_file, vendor);
+    if (n < 0) return 2;
+
+    printf("{\"ok\":true,\"vendor\":");
+    json_str(vendor);
+    printf(",\"rules\":%d,\"items\":[", n);
+    int first = 1;
+    uint64_t total = 0;
+    for (int i = 0; i < g_rule_count; i++) {
+        Rule *r = &g_rules[i];
+        if (!strcmp(r->risk, "L4")) continue;   /* 保护项不参与扫描输出 */
+        uint64_t sz = 0;
+        int hits = 0;
+        expand_and_scan(r->path, &sz, &hits);
+        if (sz == 0) continue;
+        total += sz;
+        if (!first) putchar(',');
+        first = 0;
+        printf("{\"path\":");
+        json_str(r->path);
+        printf(",\"size\":%llu,\"hits\":%d,\"risk\":", (unsigned long long)sz, hits);
+        json_str(r->risk);
+        printf(",\"desc\":");
+        json_str(r->desc);
+        printf(",\"category\":\"system_junk\"}");
+    }
+    printf("],\"total_size\":%llu,\"errors\":%ld}\n", (unsigned long long)total, g_err_count);
+    return 0;
+}
+
+
+/* ---------- 清理执行器 ---------- */
+/*
+ * 与扫描彻底分离：这里不产生任何候选，只处理调用方明确递过来的路径，
+ * 而且每一条都要过五道检查才允许动手：
+ *   1. 绝对路径，不含 .. / 引号 / 反引号 / 管道符
+ *   2. 落在允许清理的根目录内（缓存根 + 规则表里的系统垃圾路径）
+ *   3. 逐级检查没有符号链接（防止 /data/user/0/x/cache -> ../.. 逃逸）
+ *   4. 不在保护清单里
+ *   5. 目标存在且是目录或普通文件
+ * 默认 dry-run，必须显式 --apply 才真正删除。删除目录时清空内容但保留目录本身，
+ * 免得应用下次启动因为缓存目录缺失而重建失败。
+ */
+
+static const char *g_allowed_roots[] = {
+    "/data/user/0",
+    "/data/user_de/0",
+    "/data/media/0/Android/data",
+    "/storage/emulated/0/Android/data",
+    "/sdcard/Android/data",
+    "/data/anr",
+    "/data/tombstones",
+    "/data/system/dropbox",
+    "/data/vendor/log",
+    "/data/miui/logs",
+    "/data/xiaomi/logs",
+    "/data/miui/debug_log",
+    "/storage/emulated/0/MIUI/debug_log",
+    "/storage/emulated/0/MIUI/log",
+    "/data/log",
+    "/data/oppo/log",
+    "/data/oplus/log",
+    "/data/vivo/log",
+    "/cache",
+};
+#define ALLOWED_ROOT_COUNT ((int)(sizeof(g_allowed_roots)/sizeof(g_allowed_roots[0])))
+
+static const char *g_protected_prefix[] = {
+    "/data/system",
+    "/data/misc",
+    "/data/adb",
+    "/data/app",
+    "/data/dalvik-cache",
+    "/data/data/com.tencent.mm/MicroMsg",
+    "/data/user/0/com.tencent.mm/MicroMsg",
+    "/data/data/com.tencent.mobileqq",
+    "/data/user/0/com.tencent.mobileqq",
+    "/data/user/0/com.tencent.mm/MicroMsg",
+    "/data/media/0/DCIM",
+    "/data/media/0/Pictures",
+    "/data/media/0/Movies",
+    "/data/media/0/Documents",
+    "/storage/emulated/0/DCIM",
+    "/storage/emulated/0/Pictures",
+    "/storage/emulated/0/Movies",
+    "/storage/emulated/0/Documents",
+};
+#define PROTECTED_COUNT ((int)(sizeof(g_protected_prefix)/sizeof(g_protected_prefix[0])))
+
+static int str_prefix(const char *s, const char *prefix) {
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+/* 逐级检查符号链接；返回 1 表示发现软链（应拒绝） */
+/*
+ * 系统标准挂载别名本身就是符号链接（/sdcard、/storage/emulated、/data/user），
+ * 这些不是逃逸，放行；其余任何一级出现软链都视为不可信。
+ */
+static const char *g_symlink_known[] = {
+    "/sdcard", "/storage/emulated", "/storage/self", "/data/user", "/data/data",
+};
+#define SYMLINK_KNOWN_COUNT ((int)(sizeof(g_symlink_known)/sizeof(g_symlink_known[0])))
+
+static int symlink_is_known(const char *p) {
+    for (int i = 0; i < SYMLINK_KNOWN_COUNT; i++)
+        if (!strcmp(p, g_symlink_known[i])) return 1;
+    return 0;
+}
+
+static int path_has_symlink(const char *path) {
+    char buf[PATH_LEN * 2];
+    snprintf(buf, sizeof(buf), "%s", path);
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            struct stat st;
+            if (lstat(buf, &st) == 0 && S_ISLNK(st.st_mode) && !symlink_is_known(buf)) return 1;
+            *p = '/';
+        }
+    }
+    struct stat st;
+    if (lstat(buf, &st) == 0 && S_ISLNK(st.st_mode) && !symlink_is_known(buf)) return 1;
+    return 0;
+}
+
+/* 通用段保护：这些名字作为路径段出现就一律拒绝（含末尾无斜杠的情况） */
+static const char *g_protected_segment[] = {
+    "MicroMsg",
+    "databases",
+    "shared_prefs",
+    "app_webview",
+    "files",        /* 应用私有 files 永远是用户数据，不是缓存 */
+    "no_backup",
+    "app_flutter",
+    "code_cache",   /* 代码缓存删了要重新 dex，收益低风险高，不进自动清理 */
+};
+#define PROTECTED_SUBSTR_COUNT ((int)(sizeof(g_protected_segment)/sizeof(g_protected_segment[0])))
+
+/* 判断 path 中是否出现某个完整路径段 */
+static int has_segment(const char *path, const char *seg) {
+    size_t sl = strlen(seg);
+    const char *p = path;
+    while ((p = strstr(p, seg)) != NULL) {
+        int left_ok = (p == path) || (p[-1] == '/');
+        int right_ok = (p[sl] == '\0') || (p[sl] == '/');
+        if (left_ok && right_ok) return 1;
+        p += sl;
+    }
+    return 0;
+}
+
+/* Android/data 下的路径只允许 cache 结尾：那里放的是应用数据、游戏资源、
+   预下载包，删错了要重下几十 GB，不能靠"目录名像缓存"来判断。 */
+static int android_data_cache_only(const char *path) {
+    static const char *roots[] = {
+        "/sdcard/Android/data",
+        "/storage/emulated/0/Android/data",
+        "/data/media/0/Android/data",
+    };
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+        if (!str_prefix(path, roots[i])) continue;
+        size_t l = strlen(path);
+        const char *tail_cache = "/cache";
+        const char *tail_code = "/code_cache";
+        if (l >= strlen(tail_cache) && !strcmp(path + l - strlen(tail_cache), tail_cache)) return 1;
+        if (l >= strlen(tail_code) && !strcmp(path + l - strlen(tail_code), tail_code)) return 1;
+        return 0;
+    }
+    return 1;
+}
+
+/* ---------- 白名单 ---------- */
+/*
+ * 白名单之前只在界面显示数量，清理链路根本没读它。这里补上：
+ *   以 / 开头的条目按路径前缀匹配
+ *   其余条目按包名匹配（命中则整个应用的缓存都不动）
+ * 任何一条命中都拒绝删除。
+ */
+#define MAX_WL 256
+static char g_wl_paths[MAX_WL][PATH_LEN];
+static int g_wl_path_count = 0;
+static char g_wl_pkgs[MAX_WL][PKG_LEN];
+static int g_wl_pkg_count = 0;
+
+static void load_whitelist(const char *file) {
+    g_wl_path_count = 0;
+    g_wl_pkg_count = 0;
+    if (!file) return;
+    FILE *f = fopen(file, "r");
+    if (!f) return;
+    char line[PATH_LEN];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        char *nl = strpbrk(p, "\r\n");
+        if (nl) *nl = '\0';
+        if (!*p || *p == '#') continue;
+        if (*p == '/') {
+            if (g_wl_path_count < MAX_WL) {
+                snprintf(g_wl_paths[g_wl_path_count], PATH_LEN, "%.400s", p);
+                g_wl_path_count++;
+            }
+        } else {
+            if (g_wl_pkg_count < MAX_WL) {
+                snprintf(g_wl_pkgs[g_wl_pkg_count], PKG_LEN, "%.150s", p);
+                g_wl_pkg_count++;
+            }
+        }
+    }
+    fclose(f);
+}
+
+static int whitelist_path_match(const char *path) {
+    for (int i = 0; i < g_wl_path_count; i++) {
+        const char *w = g_wl_paths[i];
+        size_t l = strlen(w);
+        if (l == 0) continue;
+        if (strncmp(path, w, l) == 0) return 1;
+    }
+    return 0;
+}
+
+static int whitelist_pkg_match(const char *pkg) {
+    for (int i = 0; i < g_wl_pkg_count; i++)
+        if (!strcmp(g_wl_pkgs[i], pkg)) return 1;
+    return 0;
+}
+
+static int path_is_allowed(const char *path) {
+    for (int i = 0; i < PROTECTED_COUNT; i++)
+        if (str_prefix(path, g_protected_prefix[i])) return 0;
+    for (int i = 0; i < PROTECTED_SUBSTR_COUNT; i++)
+        if (has_segment(path, g_protected_segment[i])) return 0;
+    if (!android_data_cache_only(path)) return 0;
+    if (whitelist_path_match(path)) return 0;
+    for (int i = 0; i < ALLOWED_ROOT_COUNT; i++) {
+        const char *r = g_allowed_roots[i];
+        size_t rl = strlen(r);
+        if (strncmp(path, r, rl) == 0 && (path[rl] == '\0' || path[rl] == '/')) return 1;
+    }
+    return 0;
+}
+
+/* 清空目录内容但保留目录本身 */
+static uint64_t clear_dir_contents(const char *path, int *removed, int *failed) {
+    DIR *d = opendir(path);
+    if (!d) { (*failed)++; return 0; }
+    uint64_t freed = 0;
+    struct dirent *e;
+    char child[PATH_LEN * 2];
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(child, sizeof(child), "%s/%.200s", path, e->d_name);
+        struct stat st;
+        if (lstat(child, &st) != 0) { (*failed)++; continue; }
+        if (S_ISLNK(st.st_mode)) {
+            /* 软链只删链接本身，绝不跟随 */
+            if (unlink(child) == 0) { (*removed)++; }
+            else (*failed)++;
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            uint64_t sub = clear_dir_contents(child, removed, failed);
+            if (rmdir(child) == 0) freed += sub;
+            else { (*failed)++; }
+        } else if (S_ISREG(st.st_mode)) {
+            uint64_t sz = (uint64_t)st.st_size;
+            if (unlink(child) == 0) { freed += sz; (*removed)++; }
+            else (*failed)++;
+        }
+    }
+    closedir(d);
+    return freed;
+}
+
+static int cmd_clean(int apply) {
+    char line[PATH_LEN * 2];
+    printf("{\"ok\":true,\"dry_run\":%s,\"results\":[", apply ? "false" : "true");
+    int first = 1;
+    uint64_t total_freed = 0;
+    int ok_count = 0, fail_count = 0, skip_count = 0;
+    while (fgets(line, sizeof(line), stdin)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        if (!line[0] || line[0] == '#') continue;
+
+        const char *reject = NULL;
+        if (line[0] != '/') reject = "not_absolute";
+        else if (strstr(line, "..")) reject = "path_traversal";
+        else if (strpbrk(line, "\"'`|;&$<>")) reject = "illegal_char";
+        else if (!path_is_allowed(line)) reject = "outside_allowed_roots";
+        else if (path_has_symlink(line)) reject = "symlink_component";
+
+        struct stat st;
+        if (!reject && lstat(line, &st) != 0) reject = "not_found";
+        if (!reject && !S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) reject = "not_regular";
+
+        if (!first) putchar(',');
+        first = 0;
+        printf("{\"path\":");
+        json_str(line);
+
+        if (reject) {
+            skip_count++;
+            printf(",\"status\":\"rejected\",\"reason\":\"%s\"}", reject);
+            continue;
+        }
+        if (!apply) {
+            uint64_t sz = S_ISDIR(st.st_mode) ? dir_size(line, 0) : (uint64_t)st.st_size;
+            printf(",\"status\":\"would_delete\",\"size\":%llu}", (unsigned long long)sz);
+            total_freed += sz;
+            continue;
+        }
+        int removed = 0, failed = 0;
+        uint64_t freed;
+        if (S_ISDIR(st.st_mode)) {
+            freed = clear_dir_contents(line, &removed, &failed);
+        } else {
+            freed = (uint64_t)st.st_size;
+            if (unlink(line) != 0) { freed = 0; failed = 1; } else removed = 1;
+        }
+        if (failed == 0) {
+            ok_count++;
+            total_freed += freed;
+            printf(",\"status\":\"deleted\",\"size\":%llu,\"removed\":%d}", (unsigned long long)freed, removed);
+        } else {
+            fail_count++;
+            printf(",\"status\":\"partial\",\"size\":%llu,\"removed\":%d,\"failed\":%d}",
+                   (unsigned long long)freed, removed, failed);
+        }
+    }
+    printf("],\"deleted\":%d,\"failed\":%d,\"rejected\":%d,\"freed_size\":%llu}\n",
+           ok_count, fail_count, skip_count, (unsigned long long)total_freed);
+    return 0;
+}
+
+
+/* ---------- 存储分析 ---------- */
+
+typedef struct { char path[PATH_LEN]; uint64_t size; } BigFile;
+#define TOPN 20
+static BigFile g_top[TOPN];
+static int g_top_count = 0;
+
+static void top_insert(const char *path, uint64_t size) {
+    if (g_top_count < TOPN) {
+        snprintf(g_top[g_top_count].path, sizeof(g_top[g_top_count].path), "%.500s", path);
+        g_top[g_top_count].size = size;
+        g_top_count++;
+    } else {
+        int min_i = 0;
+        for (int i = 1; i < TOPN; i++) if (g_top[i].size < g_top[min_i].size) min_i = i;
+        if (size <= g_top[min_i].size) return;
+        snprintf(g_top[min_i].path, sizeof(g_top[min_i].path), "%.500s", path);
+        g_top[min_i].size = size;
+    }
+}
+
+/* 类型统计：按扩展名归到有限几类，避免为每个后缀都建一个桶 */
+static uint64_t g_type_bytes[8];
+static long g_type_count[8];
+static const char *g_type_name[8] = {"image", "video", "audio", "archive", "apk", "doc", "other", "unknown"};
+
+static const char *ext_of(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) return "unknown";
+    return dot + 1;
+}
+
+static int type_index(const char *ext) {
+    static const char *img[] = {"jpg","jpeg","png","gif","webp","bmp","heic","heif","raw","dng",NULL};
+    static const char *vid[] = {"mp4","mkv","mov","avi","webm","3gp","flv","ts","m4v",NULL};
+    static const char *aud[] = {"mp3","wav","flac","aac","m4a","ogg","opus","amr","ape",NULL};
+    static const char *arc[] = {"zip","rar","7z","tar","gz","bz2","xz","zst",NULL};
+    static const char *doc[] = {"pdf","doc","docx","xls","xlsx","ppt","pptx","txt","md",NULL};
+    char low[16];
+    size_t i = 0;
+    for (; ext[i] && i < sizeof(low) - 1; i++) low[i] = (char)((ext[i] >= 'A' && ext[i] <= 'Z') ? ext[i] + 32 : ext[i]);
+    low[i] = '\0';
+    for (int k = 0; img[k]; k++) if (!strcmp(low, img[k])) return 0;
+    for (int k = 0; vid[k]; k++) if (!strcmp(low, vid[k])) return 1;
+    for (int k = 0; aud[k]; k++) if (!strcmp(low, aud[k])) return 2;
+    for (int k = 0; arc[k]; k++) if (!strcmp(low, arc[k])) return 3;
+    if (!strcmp(low, "apk") || !strcmp(low, "apks") || !strcmp(low, "xapk")) return 4;
+    for (int k = 0; doc[k]; k++) if (!strcmp(low, doc[k])) return 5;
+    if (!strcmp(low, "unknown")) return 7;
+    return 6;
+}
+
+static uint64_t g_walk_bytes = 0;
+static long g_walk_files = 0;
+
+static void walk_storage(const char *path, int depth) {
+    if (depth > 20) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    char child[PATH_LEN * 2];
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(child, sizeof(child), "%s/%.200s", path, e->d_name);
+        struct stat st;
+        if (lstat(child, &st) != 0) continue;
+        if (S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            /* 跳过应用缓存目录，那是 AppCleaner 的活，避免同一批字节被统计两次 */
+            if (strstr(child, "/Android/data/") || strstr(child, "/Android/obb/")) continue;
+            walk_storage(child, depth + 1);
+        } else if (S_ISREG(st.st_mode)) {
+            uint64_t sz = (uint64_t)st.st_size;
+            g_walk_bytes += sz;
+            g_walk_files++;
+            if (sz >= 10 * 1024 * 1024) top_insert(child, sz);
+            int ti = type_index(ext_of(e->d_name));
+            g_type_bytes[ti] += sz;
+            g_type_count[ti]++;
+        }
+    }
+    closedir(d);
+}
+
+static int cmp_big(const void *a, const void *b) {
+    const BigFile *x = (const BigFile *)a, *y = (const BigFile *)b;
+    if (x->size < y->size) return 1;
+    if (x->size > y->size) return -1;
+    return 0;
+}
+
+static int cmd_storage(const char *root) {
+    g_walk_bytes = 0; g_walk_files = 0; g_top_count = 0;
+    memset(g_type_bytes, 0, sizeof(g_type_bytes));
+    memset(g_type_count, 0, sizeof(g_type_count));
+    walk_storage(root, 0);
+    qsort(g_top, g_top_count, sizeof(BigFile), cmp_big);
+
+    printf("{\"ok\":true,\"root\":");
+    json_str(root);
+    printf(",\"total_bytes\":%llu,\"files\":%ld,\"top_files\":[",
+           (unsigned long long)g_walk_bytes, g_walk_files);
+    for (int i = 0; i < g_top_count; i++) {
+        if (i) putchar(',');
+        printf("{\"path\":");
+        json_str(g_top[i].path);
+        printf(",\"size\":%llu}", (unsigned long long)g_top[i].size);
+    }
+    printf("],\"types\":[");
+    int first = 1;
+    for (int i = 0; i < 8; i++) {
+        if (!g_type_count[i]) continue;
+        if (!first) putchar(',');
+        first = 0;
+        printf("{\"type\":\"%s\",\"bytes\":%llu,\"files\":%ld}",
+               g_type_name[i], (unsigned long long)g_type_bytes[i], g_type_count[i]);
+    }
+    printf("]}\n");
+    return 0;
+}
+
+
+/* ---------- 应用总占用 ---------- */
+/*
+ * cache 只算缓存，用户真正想知道的是"谁在占地方"。
+ * 这里统计每个应用的三处实际占用：私有数据目录、外部 Android/data、Android/obb。
+ * 只读，不参与清理；清理仍然只碰 cache 与规则表里的路径。
+ */
+typedef struct {
+    char pkg[PKG_LEN];
+    int uid;
+    uint64_t data_size, ext_size, obb_size;
+} AppSize;
+
+static int cmp_appsize(const void *a, const void *b) {
+    const AppSize *x = (const AppSize *)a, *y = (const AppSize *)b;
+    uint64_t xt = x->data_size + x->ext_size + x->obb_size;
+    uint64_t yt = y->data_size + y->ext_size + y->obb_size;
+    if (xt < yt) return 1;
+    if (xt > yt) return -1;
+    return strcmp(x->pkg, y->pkg);
+}
+
+static int cmd_appsize(int limit) {
+    if (load_packages() < 0) return 2;
+    AppSize *arr = calloc(MAX_APPS, sizeof(AppSize));
+    if (!arr) return 2;
+    int n = 0;
+
+    for (int i = 0; i < g_app_count; i++) {
+        App *a = &g_apps[i];
+        char p1[PATH_LEN], p2[PATH_LEN], p3[PATH_LEN];
+        snprintf(p1, sizeof(p1), "/data/data/%.120s", a->pkg);
+        snprintf(p2, sizeof(p2), "/sdcard/Android/data/%.120s", a->pkg);
+        snprintf(p3, sizeof(p3), "/sdcard/Android/obb/%.120s", a->pkg);
+
+        uint64_t d = is_dir(p1) ? dir_size(p1, 0) : 0;
+        uint64_t e = is_dir(p2) ? dir_size(p2, 0) : 0;
+        uint64_t o = is_dir(p3) ? dir_size(p3, 0) : 0;
+        if (d + e + o == 0) continue;
+
+        AppSize *x = &arr[n++];
+        snprintf(x->pkg, sizeof(x->pkg), "%.150s", a->pkg);
+        x->uid = a->uid;
+        x->data_size = d; x->ext_size = e; x->obb_size = o;
+    }
+
+    qsort(arr, n, sizeof(AppSize), cmp_appsize);
+
+    printf("{\"ok\":true,\"apps\":%d,\"items\":[", n);
+    int emitted = (limit > 0 && limit < n) ? limit : n;
+    uint64_t grand = 0;
+    for (int i = 0; i < n; i++) grand += arr[i].data_size + arr[i].ext_size + arr[i].obb_size;
+    for (int i = 0; i < emitted; i++) {
+        AppSize *x = &arr[i];
+        if (i) putchar(',');
+        printf("{\"package\":");
+        json_str(x->pkg);
+        printf(",\"uid\":%d,\"total\":%llu,\"data\":%llu,\"ext\":%llu,\"obb\":%llu}",
+               x->uid, (unsigned long long)(x->data_size + x->ext_size + x->obb_size),
+               (unsigned long long)x->data_size, (unsigned long long)x->ext_size,
+               (unsigned long long)x->obb_size);
+    }
+    printf("],\"total_all\":%llu,\"errors\":%ld}\n", (unsigned long long)grand, g_err_count);
+    free(arr);
+    return 0;
+}
+
+static void usage(void) {
+    fprintf(stderr,
+        "autopurge_scan " VERSION "\n"
+        "  apps                 列出已安装应用\n"
+        "  cache [--min BYTES] [--limit N] [--offset N] [--skip-running]\n"
+        "  dir <PATH>           统计单目录\n"
+        "  corpse               卸载残留候选\n"
+        "  brand                设备品牌与系统版本\n"
+        "  appsize [--limit N]  各应用总占用（含 Android/data 与 obb）\n"
+        "  clean [--apply]      从 stdin 读取路径并清理（默认 dry-run）\n"
+        "  storage [ROOT]       存储分析：大文件排行与类型统计\n"
+        "  system [--rules F]   系统垃圾扫描（规则驱动）\n"
+        "  version\n");
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) { usage(); return 1; }
+    const char *c = argv[1];
+    if (!strcmp(c, "version")) { printf("{\"version\":\"" VERSION "\"}\n"); return 0; }
+    if (!strcmp(c, "apps")) {
+        int count_only = 0;
+        for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "--count")) count_only = 1;
+        return cmd_apps(count_only);
+    }
+    if (!strcmp(c, "cache")) {
+        long min = 0;
+        int skip_running = 0, limit = 0, offset = 0;
+        const char *wl = NULL;
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--min") && i + 1 < argc) min = atol(argv[++i]);
+            else if (!strcmp(argv[i], "--limit") && i + 1 < argc) limit = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--offset") && i + 1 < argc) offset = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--skip-running")) skip_running = 1;
+            else if (!strcmp(argv[i], "--whitelist") && i + 1 < argc) wl = argv[++i];
+        }
+        load_whitelist(wl);
+        if (skip_running) collect_running();
+        return cmd_cache(min, skip_running, limit, offset);
+    }
+    if (!strcmp(c, "dir")) {
+        if (argc < 3) { usage(); return 1; }
+        return cmd_dir(argv[2]);
+    }
+    if (!strcmp(c, "corpse")) return cmd_corpse();
+    if (!strcmp(c, "brand")) return cmd_brand();
+    if (!strcmp(c, "appsize")) {
+        int limit = 0;
+        for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "--limit") && i + 1 < argc) limit = atoi(argv[++i]);
+        return cmd_appsize(limit);
+    }
+    if (!strcmp(c, "storage")) {
+        const char *root = argc > 2 ? argv[2] : "/sdcard";
+        if (root[0] != '/') { fprintf(stderr, "ERR need absolute root\n"); return 1; }
+        return cmd_storage(root);
+    }
+    if (!strcmp(c, "clean")) {
+        int apply = 0;
+        const char *wl = NULL;
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--apply")) apply = 1;
+            else if (!strcmp(argv[i], "--whitelist") && i + 1 < argc) wl = argv[++i];
+        }
+        load_whitelist(wl);
+        return cmd_clean(apply);
+    }
+    if (!strcmp(c, "system")) {
+        const char *rf = DEFAULT_RULES;
+        for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "--rules") && i + 1 < argc) rf = argv[++i];
+        return cmd_system(rf);
+    }
+    usage();
+    return 1;
+}

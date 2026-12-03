@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: Clear_Rubbish
 name: AutoPurge Pro
-summary: 面向 Android Root 设备的智能清理、文件整理与自动维护模块，提供 WebUI 可视化管理、规则控制和定时任务。
+summary: 面向 Android Root 设备的智能清理模块：自动发现应用、扫描缓存与残留、分析空间占用，六道校验后安全清理。
 description: MODULE_DESCRIPTION.md
 homepage: https://github.com/yunyu614/AutoPurge-Pro
 support: https://github.com/yunyu614/AutoPurge-Pro/issues
@@ -10,7 +10,7 @@ tags:
   - android
   - root
   - cleaner
-  - file-management
+  - storage
   - automation
   - webui
 authors:

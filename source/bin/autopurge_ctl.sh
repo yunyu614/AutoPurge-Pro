@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 核心控制与统计归档引擎 (v4.4.0 重构版)
+# AutoPurge Pro 核心控制与统计引擎 (v3.0)
 # Author: liancan
 #
 # 设计要点：
@@ -32,11 +32,6 @@ CLEAN_PID="$CONFIG_DIR/Cleanup.pid"
 CLEAN_WORKER_LOG="$CONFIG_DIR/Cleanup_worker.log"
 CLEAN_LOCK="$CONFIG_DIR/.cleanup.lock"
 CLEAN_TASK_LOCK="$CONFIG_DIR/.cleanup-task.lock"
-FILE_TASK_LOCK="$CONFIG_DIR/.file-task.lock"
-FILE_TASK_STATE="$CONFIG_DIR/FileTask.state"
-FILE_TASK_PID="$CONFIG_DIR/FileTask.pid"
-FILE_TASK_RESULT="$CONFIG_DIR/FileTask.result"
-FILE_TASK_LOG="$CONFIG_DIR/FileTask.log"
 
 export LD_LIBRARY_PATH="$MODDIR/lib:$LD_LIBRARY_PATH"
 
@@ -109,7 +104,7 @@ set_conf_val() {
     # $1=key $2=value $3=file；仅允许白名单键和值，临时文件替换避免半写入。
     local key="$1" value="$2" file="$3" tmp
     case "$key" in
-        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|file_organize|blacklist_cleaning)
+        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning)
             case "$value" in true|false) ;; *) return 1 ;; esac
             ;;
         log_purge_size)
@@ -301,9 +296,8 @@ timed_cleaning=true
 mt_cleaning=true
 log_cleaning=true
 log_purge_size=2M
-apk_cleaning=false
-module_residue_cleaning=false
-file_organize=false
+apk_cleaning=true
+module_residue_cleaning=true
 blacklist_cleaning=true
 EOF_MAINCONF
         chmod 644 "$init_tmp" 2>/dev/null
@@ -325,9 +319,6 @@ EOF_MAINCONF
         cat > "$init_tmp" <<'EOF_PATHS'
 storage_root=/storage/emulated/0
 download=/storage/emulated/0/Download
-qq=/storage/emulated/0/QQfile_recv
-wechat=/storage/emulated/0/WeChat
-telegram=/storage/emulated/0/Telegram
 bluetooth=/storage/emulated/0/Bluetooth
 images=/storage/emulated/0/Pictures/AutoPurge
 videos=/storage/emulated/0/Movies/AutoPurge
@@ -375,90 +366,7 @@ sync_module_prop() {
     sed -i "s#^description=.*#description=[$status_tag] 累计清理: ${files}个文件 / ${dirs}个目录 | 上次清理: ${last_time} | 作者: liancan#g" "$prop"
 }
 
-# ---------------------------------------------------------------- 文件整理 helpers
-
-organize_target_get() {
-    # 设置 organize 目标目录到全局变量（供 move/scan 使用）
-    ORG_ROOT=$(get_path_val storage_root /storage/emulated/0)
-    [ -d "$ORG_ROOT" ] || ORG_ROOT="/sdcard"
-    if is_protected_system_path "$ORG_ROOT"; then ORG_ROOT="/storage/emulated/0"; fi
-    ORG_IMG=$(get_path_val images "$ORG_ROOT/Pictures/AutoPurge")
-    ORG_VID=$(get_path_val videos "$ORG_ROOT/Movies/AutoPurge")
-    ORG_AUD=$(get_path_val audio "$ORG_ROOT/Music/AutoPurge")
-    ORG_APK=$(get_path_val apks "$ORG_ROOT/安装包/AutoPurge")
-    ORG_MOD=$(get_path_val modules "$ORG_ROOT/模块安装包/AutoPurge")
-    path_is_child_of "$ORG_IMG" "$ORG_ROOT" && ! path_has_symlink_component "$ORG_IMG" "$ORG_ROOT" || ORG_IMG="$ORG_ROOT/Pictures/AutoPurge"
-    path_is_child_of "$ORG_VID" "$ORG_ROOT" && ! path_has_symlink_component "$ORG_VID" "$ORG_ROOT" || ORG_VID="$ORG_ROOT/Movies/AutoPurge"
-    path_is_child_of "$ORG_AUD" "$ORG_ROOT" && ! path_has_symlink_component "$ORG_AUD" "$ORG_ROOT" || ORG_AUD="$ORG_ROOT/Music/AutoPurge"
-    path_is_child_of "$ORG_APK" "$ORG_ROOT" && ! path_has_symlink_component "$ORG_APK" "$ORG_ROOT" || ORG_APK="$ORG_ROOT/安装包/AutoPurge"
-    path_is_child_of "$ORG_MOD" "$ORG_ROOT" && ! path_has_symlink_component "$ORG_MOD" "$ORG_ROOT" || ORG_MOD="$ORG_ROOT/模块安装包/AutoPurge"
-}
-
-move_one_file() {
-    local f="$1" dest="$2" name base ext n target
-    [ -f "$f" ] || return 0
-    name="$(basename "$f")"
-    target="$dest/$name"
-    if [ -e "$target" ]; then
-        base="${name%.*}"
-        ext=""
-        case "$name" in *.*) ext=".${name##*.}" ;; esac
-        n=1
-        while [ -e "$dest/${base} (${n})${ext}" ]; do n=$((n+1)); done
-        target="$dest/${base} (${n})${ext}"
-    fi
-    if mv "$f" "$target" 2>/dev/null; then
-        ORG_MOVED_COUNT=$((ORG_MOVED_COUNT + 1))
-        log_event "$CLEAR_LOG" "[文件归位] $f -> $target"
-        log_event "$HISTORY_LOG" "| 文件归位 | $f -> $target"
-        return 0
-    fi
-    ORG_FAILED_COUNT=$((ORG_FAILED_COUNT + 1))
-    log_event "$CLEAR_LOG" "[文件归位失败] $f -> $target"
-    return 1
-}
-
-classify_file() {
-    # $1=文件路径，按扩展名/文件名分类归档
-    local f="$1" ext name_lc
-    case "$f" in "$ORG_IMG"/*|"$ORG_VID"/*|"$ORG_AUD"/*|"$ORG_APK"/*|"$ORG_MOD"/*) return 0 ;; esac
-    ext=$(printf '%s' "${f##*.}" | tr '[:upper:]' '[:lower:]')
-    name_lc=$(basename "$f" | tr '[:upper:]' '[:lower:]')
-    case "$ext" in
-        jpg|jpeg|png|webp|gif|bmp|heic|dng|tif|tiff) move_one_file "$f" "$ORG_IMG" ;;
-        mp4|mkv|mov|avi|flv|webm|3gp|mpeg|mpg|m4v) move_one_file "$f" "$ORG_VID" ;;
-        mp3|flac|wav|aac|ogg|m4a|wma|opus) move_one_file "$f" "$ORG_AUD" ;;
-        apk|xapk|apks) move_one_file "$f" "$ORG_APK" ;;
-        *) case "$name_lc" in
-               *module*.zip|*magisk*.zip|*ksu*.zip|*apatch*.zip|*kernelsu*.zip) move_one_file "$f" "$ORG_MOD" ;;
-           esac ;;
-    esac
-}
-
-organize_source_dirs() {
-    # 输出全部扫描来源目录（每行一个）；遇到符号链接组件时跳过，防止扫描逃出存储根目录。
-    local root p
-    root=$(get_path_val storage_root /storage/emulated/0)
-    [ -d "$root" ] || root="/sdcard"
-    if is_protected_system_path "$root"; then root="/storage/emulated/0"; fi
-    p=$(get_path_val download "$root/Download"); path_is_child_of "$p" "$root" && ! path_has_symlink_component "$p" "$root" || p="$root/Download"; path_has_symlink_component "$p" "$root" || printf '%s\n' "$p"
-    p=$(get_path_val qq "$root/QQfile_recv"); path_is_child_of "$p" "$root" && ! path_has_symlink_component "$p" "$root" || p="$root/QQfile_recv"; path_has_symlink_component "$p" "$root" || printf '%s\n' "$p"
-    p=$(get_path_val wechat "$root/WeChat"); path_is_child_of "$p" "$root" && ! path_has_symlink_component "$p" "$root" || p="$root/WeChat"; path_has_symlink_component "$p" "$root" || printf '%s\n' "$p"
-    p=$(get_path_val telegram "$root/Telegram"); path_is_child_of "$p" "$root" && ! path_has_symlink_component "$p" "$root" || p="$root/Telegram"; path_has_symlink_component "$p" "$root" || printf '%s\n' "$p"
-    p=$(get_path_val bluetooth "$root/Bluetooth"); path_is_child_of "$p" "$root" && ! path_has_symlink_component "$p" "$root" || p="$root/Bluetooth"; path_has_symlink_component "$p" "$root" || printf '%s\n' "$p"
-    for p in \
-        "$root/Tencent/QQfile_recv" \
-        "$root/Android/data/com.tencent.mobileqq/Tencent/QQfile_recv" \
-        "$root/Android/data/com.tencent.mm/MicroMsg/Download" \
-        "$root/Android/data/org.telegram.messenger/files/Telegram" \
-        "$root/Telegram/Telegram Documents" \
-        "$root/Telegram/Telegram Images" \
-        "$root/Telegram/Telegram Video"; do
-        path_has_symlink_component "$p" "$root" || printf '%s\n' "$p"
-    done
-}
-
-# ---------------------------------------------------------------- 清理子任务
+# ---------------------------------------------------------------- 清理 helpers
 
 clean_apk_packages() {
     local sw now_str p download_path storage_root
@@ -539,72 +447,6 @@ log_mt_output() {
                 ;;
         esac
     done
-}
-
-# ---------------------------------------------------------------- 文件整理主流程
-
-organize_user_files() {
-    local sw src f dest list_tmp source_tmp rc=0
-    ORG_MOVED_COUNT=0
-    ORG_FAILED_COUNT=0
-    sw=$(get_conf_val "file_organize" "$MAIN_CONF" "false")
-    [ "$sw" != "true" ] && [ "$1" != "force" ] && return 0
-    organize_target_get
-    # 创建前检查已有父级；创建后再次检查，避免目标目录通过符号链接逃出存储根目录。
-    for dest in "$ORG_IMG" "$ORG_VID" "$ORG_AUD" "$ORG_APK" "$ORG_MOD"; do
-        path_has_symlink_component "$dest" "$ORG_ROOT" && return 1
-    done
-    mkdir -p "$ORG_IMG" "$ORG_VID" "$ORG_AUD" "$ORG_APK" "$ORG_MOD" 2>/dev/null || return 1
-    for dest in "$ORG_IMG" "$ORG_VID" "$ORG_AUD" "$ORG_APK" "$ORG_MOD"; do
-        path_has_symlink_component "$dest" "$ORG_ROOT" && return 1
-    done
-
-    # 每个任务使用独立临时文件，避免并发扫描/整理互相覆盖。
-    list_tmp="$CONFIG_DIR/.organize_list.$$"
-    source_tmp="$CONFIG_DIR/.organize_sources.$$"
-    : > "$list_tmp" || return 1
-    organize_source_dirs > "$source_tmp" || { rm -f "$list_tmp" "$source_tmp"; return 1; }
-    while IFS= read -r src; do
-        [ -d "$src" ] || continue
-        find "$src" -maxdepth 2 -type f 2>/dev/null >> "$list_tmp" || rc=1
-    done < "$source_tmp"
-    while IFS= read -r f; do
-        [ -f "$f" ] || continue
-        classify_file "$f" || :
-    done < "$list_tmp"
-    rm -f "$list_tmp" "$source_tmp"
-    [ "$ORG_FAILED_COUNT" -eq 0 ] || rc=1
-    return "$rc"
-}
-
-scan_user_files() {
-    # 独立临时文件避免并发任务互相覆盖；文件名含换行符不在当前格式支持范围内。
-    local list_tmp source_tmp src f ext scan_rc=0
-    list_tmp="$CONFIG_DIR/.scan_list.$$"
-    source_tmp="$CONFIG_DIR/.scan_sources.$$"
-    : > "$list_tmp" || return 1
-    organize_source_dirs > "$source_tmp" || { rm -f "$list_tmp" "$source_tmp"; return 1; }
-    while IFS= read -r src; do
-        [ -d "$src" ] || continue
-        find "$src" -maxdepth 2 -type f 2>/dev/null >> "$list_tmp" || scan_rc=1
-    done < "$source_tmp"
-
-    local total=0 images=0 videos=0 audio=0 apks=0 archives=0
-    while IFS= read -r f; do
-        [ -f "$f" ] || continue
-        total=$((total+1))
-        ext=$(printf '%s' "${f##*.}" | tr '[:upper:]' '[:lower:]')
-        case "$ext" in
-            jpg|jpeg|png|webp|gif|bmp|heic|dng|tif|tiff) images=$((images+1)) ;;
-            mp4|mkv|mov|avi|flv|webm|3gp|mpeg|mpg|m4v) videos=$((videos+1)) ;;
-            mp3|flac|wav|aac|ogg|m4a|wma|opus) audio=$((audio+1)) ;;
-            apk|xapk|apks) apks=$((apks+1)) ;;
-            zip|7z|rar|tar|gz|bz2|xz) archives=$((archives+1)) ;;
-        esac
-    done < "$list_tmp"
-    rm -f "$list_tmp" "$source_tmp"
-    printf '{"status":"%s","total":%s,"images":%s,"videos":%s,"audio":%s,"apks":%s,"archives":%s}\n' "$([ "$scan_rc" -eq 0 ] && echo ok || echo partial)" "$total" "$images" "$videos" "$audio" "$apks" "$archives"
-    return "$scan_rc"
 }
 
 # ---------------------------------------------------------------- 清理主流程
@@ -693,7 +535,6 @@ do_cleanup() {
 
     clean_apk_packages
     clean_module_residues
-    organize_user_files
 
     local after_dirs after_files
     after_dirs=$(counter_get "目录")
@@ -913,7 +754,6 @@ get_status_json() {
     logsize=$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")
     apkc=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "false")
     modres=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")
-    fileorg=$(get_conf_val "file_organize" "$MAIN_CONF" "false")
     blacklistc=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
 
     # 布尔值规范化，保证 JSON 合法
@@ -1012,7 +852,6 @@ get_status_json() {
     "log_purge_size": "$logsize",
     "apk_cleaning": $apkc,
     "module_residue_cleaning": $modres,
-    "file_organize": $fileorg,
     "blacklist_cleaning": $blacklistc
   },
   "schedule": {
@@ -1202,106 +1041,6 @@ cleanup_status() {
 
 # ---------------------------------------------------------------- 文件任务入口
 
-start_file_task() {
-    local task="${2:-scan}" owner stale_dir pid
-    init_env
-    case "$task" in scan|organize) ;; *) echo '{"status":"error","message":"unknown task"}'; return 2 ;; esac
-    if ! mkdir "$FILE_TASK_LOCK" 2>/dev/null; then
-        owner=$(cat "$FILE_TASK_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
-        case "$owner" in ''|*[!0-9]*) echo '{"status":"already_running"}'; return 0 ;; esac
-        if ! reclaim_stale_task_lock "$FILE_TASK_LOCK" "__file_worker"; then
-            echo '{"status":"already_running"}'
-            return 0
-        fi
-        mkdir "$FILE_TASK_LOCK" 2>/dev/null || { echo '{"status":"already_running"}'; return 0; }
-    fi
-
-    rm -f "$FILE_TASK_PID" "$FILE_TASK_RESULT"
-    echo "running:$task" > "$FILE_TASK_STATE"
-    sh "$SCRIPT_PATH" __file_worker "$task" </dev/null >/dev/null 2>&1 &
-    pid=$!
-    printf '%s\n' "$pid" > "$FILE_TASK_PID" || {
-        kill "$pid" 2>/dev/null
-        rm -f "$FILE_TASK_STATE" "$FILE_TASK_PID"
-        rmdir "$FILE_TASK_LOCK" 2>/dev/null
-        echo '{"status":"error","message":"cannot record worker PID"}'
-        return 1
-    }
-    printf '%s\n' "$pid" > "$FILE_TASK_LOCK/pid" || {
-        kill "$pid" 2>/dev/null
-        rm -f "$FILE_TASK_STATE" "$FILE_TASK_PID"
-        rmdir "$FILE_TASK_LOCK" 2>/dev/null
-        echo '{"status":"error","message":"cannot record task lock owner"}'
-        return 1
-    }
-    echo '{"status":"started"}'
-}
-
-file_task_worker() {
-    local task="${2:-scan}" n=0 owner rc=0
-    while [ "$n" -lt 10 ]; do
-        owner=$(cat "$FILE_TASK_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
-        [ "$owner" = "$$" ] && break
-        sleep 1
-        n=$((n+1))
-    done
-    [ "$owner" = "$$" ] || return 1
-    init_env
-    if [ "$task" = "scan" ]; then
-        scan_user_files > "$FILE_TASK_RESULT" 2> "$FILE_TASK_LOG"
-        rc=$?
-    else
-        organize_user_files force > "$FILE_TASK_LOG" 2>&1
-        rc=$?
-        printf '{"status":"%s","message":"文件归位任务结束","moved":%s,"failed":%s}\n' "$([ "$rc" -eq 0 ] && echo ok || echo error)" "$ORG_MOVED_COUNT" "$ORG_FAILED_COUNT" > "$FILE_TASK_RESULT"
-    fi
-    echo "done:$task:$rc" > "$FILE_TASK_STATE"
-    [ "$(cat "$FILE_TASK_PID" 2>/dev/null | tr -d ' \r\n')" = "$$" ] && rm -f "$FILE_TASK_PID"
-    rm -f "$FILE_TASK_LOCK/pid" 2>/dev/null
-    rmdir "$FILE_TASK_LOCK" 2>/dev/null
-    return "$rc"
-}
-
-file_task_status() {
-    init_env
-    local state="idle" pid="" task="" result="" owner
-    [ -f "$FILE_TASK_STATE" ] && state=$(cat "$FILE_TASK_STATE" 2>/dev/null | tr -d ' \r\n')
-    case "$state" in
-        running:*)
-            task=${state#running:}
-            [ -f "$FILE_TASK_PID" ] && pid=$(cat "$FILE_TASK_PID" 2>/dev/null | tr -d ' \r\n')
-            if task_owner_alive "$pid" "__file_worker"; then
-                printf '{"status":"running","task":"%s"}\n' "$task"
-                return 0
-            fi
-            state="done:$task:1"
-            echo "$state" > "$FILE_TASK_STATE"
-            [ "$(cat "$FILE_TASK_PID" 2>/dev/null | tr -d ' \r\n')" = "$pid" ] && rm -f "$FILE_TASK_PID"
-            owner=$(cat "$FILE_TASK_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
-            [ "$owner" = "$pid" ] && { rm -f "$FILE_TASK_LOCK/pid"; rmdir "$FILE_TASK_LOCK" 2>/dev/null; }
-            ;;
-    esac
-    case "$state" in
-        done:scan:0)
-            result=$(cat "$FILE_TASK_RESULT" 2>/dev/null)
-            if [ -n "$result" ]; then
-                printf '{"status":"done","task":"scan","result":%s}\n' "$result"
-            else
-                echo '{"status":"error","task":"scan"}'
-            fi
-            ;;
-        done:organize:0)
-            result=$(cat "$FILE_TASK_RESULT" 2>/dev/null)
-            [ -n "$result" ] && printf '{"status":"done","task":"organize","result":%s}\n' "$result" || echo '{"status":"error","task":"organize"}'
-            ;;
-        done:*) echo '{"status":"error","task":"unknown","message":"后台任务异常结束，请查看 FileTask.log"}' ;;
-        *) echo '{"status":"idle"}' ;;
-    esac
-}
-
-# ---------------------------------------------------------------- 统计维护
-# ---------------------------------------------------------------- 统计维护
-
 reset_stats() {
     init_env
     local counter_tmp="$COUNTER_FILE.tmp.$$" stats_tmp="$STATS_JSON.tmp.$$"
@@ -1347,6 +1086,88 @@ EOF_RST
 
 # ---------------------------------------------------------------- 命令分发
 
+
+# ===== 扫描引擎（3.0 新增）=====
+# 引擎只读，不删除任何文件；输出 JSON 给 WebUI 或 Shell 决策层。
+scan_cmd() {
+    local what="${2:-apps}"
+    local eng="$MODDIR/engine/autopurge_scan"
+    local rules="$MODDIR/engine/rules/system_paths.conf"
+    if [ ! -x "$eng" ]; then
+        echo '{"ok":false,"error":"engine_missing"}'
+        return 1
+    fi
+    case "$what" in
+        apps)
+            # 第三个参数为 --count 时只输出计数，避免整份清单撑爆桥接输出
+            if [ "${3:-}" = "--count" ]; then
+                "$eng" apps --count
+            else
+                "$eng" apps
+            fi
+            ;;
+        cache)
+            # 参数：scan cache <最小字节> <每页条数> <偏移>
+            # 不再默认 --skip-running：运行检测曾把绝大多数应用判成"正在运行"，
+            # 导致扫描结果只剩一两条。是否跳过运行中应用改为由调用方显式决定。
+            local min="${3:-0}" limit="${4:-0}" offset="${5:-0}"
+            case "$min" in ''|*[!0-9]*) min=0 ;; esac
+            case "$limit" in ''|*[!0-9]*) limit=0 ;; esac
+            case "$offset" in ''|*[!0-9]*) offset=0 ;; esac
+            "$eng" cache --min "$min" --limit "$limit" --offset "$offset" --whitelist "$WHITELIST"
+            ;;
+        system)
+            "$eng" system --rules "$rules"
+            ;;
+        corpse)
+            "$eng" corpse
+            ;;
+        brand)
+            "$eng" brand
+            ;;
+        appsize)
+            local lim="${3:-25}"
+            case "$lim" in ''|*[!0-9]*) lim=25 ;; esac
+            "$eng" appsize --limit "$lim"
+            ;;
+        storage)
+            local root="${3:-/sdcard}"
+            case "$root" in /*) ;; *) root=/sdcard ;; esac
+            "$eng" storage "$root"
+            ;;
+        dir)
+            local target="${3:-}"
+            [ -n "$target" ] || { echo '{"ok":false,"error":"missing_path"}'; return 1; }
+            case "$target" in
+                /*) ;;
+                *) echo '{"ok":false,"error":"absolute_path_required"}'; return 1 ;;
+            esac
+            case "$target" in
+                *..*|*'"'*|*"'"*|*'$'*|*'`'*|*'|'*|*';'*)
+                    echo '{"ok":false,"error":"invalid_path"}'; return 1 ;;
+            esac
+            "$eng" dir "$target"
+            ;;
+        *)
+            "$eng" "$what"
+            ;;
+    esac
+}
+
+# 清理执行：只接受缓存路径与系统垃圾路径，引擎内部再做六重校验。
+# $2=apply 才真正删除，其余一律 dry-run。
+clean_scan() {
+    local mode="${2:-dry}"
+    local eng="$MODDIR/engine/autopurge_scan"
+    if [ ! -x "$eng" ]; then
+        echo '{"ok":false,"error":"engine_missing"}'
+        return 1
+    fi
+    local apply_flag=""
+    [ "$mode" = "apply" ] && apply_flag="--apply"
+    "$eng" clean $apply_flag --whitelist "$WHITELIST"
+}
+
 case "$1" in
     status)
         get_status_json
@@ -1360,15 +1181,6 @@ case "$1" in
     clean_status)
         cleanup_status
         ;;
-    scan_files)
-        start_file_task "$@" scan
-        ;;
-    organize_files)
-        start_file_task "$@" organize
-        ;;
-    file_task_status)
-        file_task_status
-        ;;
     apply)
         apply_services
         ;;
@@ -1381,11 +1193,16 @@ case "$1" in
     version)
         get_version_json
         ;;
+    scan)
+        init_env
+        scan_cmd "$@"
+        ;;
+    clean_scan)
+        init_env
+        clean_scan "$@"
+        ;;
     __cleanup_worker)
         cleanup_worker "$@"
-        ;;
-    __file_worker)
-        file_task_worker "$@"
         ;;
     reset_stats)
         reset_stats
@@ -1398,6 +1215,6 @@ case "$1" in
         echo '{"status":"ok"}'
         ;;
     *)
-        echo "Usage: $0 {status|clean [auto|manual|mt]|start_clean [mode]|clean_status|scan_files|organize_files|file_task_status|set_config|preview_cleanup|apply|version|reset_stats|clear_logs}"
+        echo "Usage: $0 {status|scan <apps|cache|system|corpse|brand|dir|storage>|clean_scan [dry|apply]|clean [auto|manual|mt]|start_clean [mode]|clean_status|set_config|preview_cleanup|apply|version|reset_stats|clear_logs}"
         ;;
 esac

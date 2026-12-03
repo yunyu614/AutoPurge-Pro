@@ -116,8 +116,6 @@ on_install() {
     ui_print "--------------------------------------------"
 
     ask_feature "1/3" "文件智能分类整理" \
-        "自动把图片/视频/音频/安装包归档到独立目录"
-    SET_ORGANIZE="$ASK_RESULT"
 
     ask_feature "2/3" "APK 安装包独立清理" \
         "仅清理配置下载目录中的 APK，不清理其他应用私有缓存"
@@ -143,8 +141,6 @@ on_install() {
             echo "${k}=${v}" >> "$f"
         fi
     }
-
-    set_conf "file_organize" "$SET_ORGANIZE" "$TARGET_DIR/配置.conf"
     set_conf "apk_cleaning" "$SET_APK" "$TARGET_DIR/配置.conf"
     set_conf "module_residue_cleaning" "$SET_MOD_RESIDUE" "$TARGET_DIR/配置.conf"
 
@@ -188,6 +184,7 @@ on_install() {
 set_permissions() {
     set_perm_recursive "$MODPATH" 0 0 0755 0644
     set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
+    set_perm_recursive "$MODPATH/engine" 0 0 0755 0755
     set_perm_recursive "$MODPATH/Service_Config" 0 0 0755 0755
     set_perm "$MODPATH/Main.sh" 0 0 0755
     set_perm "$MODPATH/bin/interval_daemon.sh" 0 0 0755
