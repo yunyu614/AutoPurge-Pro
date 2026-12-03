@@ -1,4 +1,4 @@
-# AutoPurge Pro v4.5.0
+# AutoPurge Pro v4.5.1
 
 **装上就能用，不用为每个应用手写清理路径。**
 
@@ -66,7 +66,7 @@ clean     清理执行器
 
 ## 安装
 
-1. 下载 `AutoPurge_Pro_v4.5.0.zip`
+1. 下载 `AutoPurge_Pro_v4.5.1.zip`
 2. 在 KernelSU / APatch / Magisk 里本地安装
 3. 重启，或在 WebUI 点「应用并启动服务」
 
