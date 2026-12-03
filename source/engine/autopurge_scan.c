@@ -31,7 +31,7 @@
 #define MAX_APPS 512
 #define PKG_LEN 160
 #define PATH_LEN 512
-#define VERSION "4.5.0"
+#define VERSION "4.5.3"
 
 typedef struct {
     char pkg[PKG_LEN];
