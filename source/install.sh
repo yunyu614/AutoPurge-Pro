@@ -1,5 +1,5 @@
 ##########################################################################################
-# AutoPurge Pro v4.4.2 安装脚本
+# AutoPurge Pro v4.5.2 安装脚本
 # Author: liancan
 ##########################################################################################
 SKIPMOUNT=false
@@ -88,14 +88,14 @@ ask_feature() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v4.4.2"
+    ui_print "   AutoPurge Pro v4.5.2"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
-    ui_print " - 修复: WebUI 桥接探测，区分无桥接/无权限/文件缺失/超时"
-    ui_print " - 优化: Root 命令统一注入 PATH，兼容 KernelSU/APatch/MMRL"
-    ui_print " - 新增: 定时可按 分钟/小时/天 自定义间隔，等间隔执行"
-    ui_print " - 优化: 状态读取单次扫描进程，减少 WebUI 首次加载压力"
-    ui_print " - 保留: 原有清理规则、配置文件与模块 ID"
+    ui_print " - 新增: 独立扫描引擎，自动发现应用与缓存"
+    ui_print " - 新增: 应用占用分析（私有数据 + Android/data + obb）"
+    ui_print " - 新增: 六道校验清理执行器，扫描与删除分离"
+    ui_print " - 修正: 白名单真正生效（路径前缀 + 包名双匹配）"
+    ui_print " - 移除: 文件整理与归档功能"
     ui_print "===================================================="
 }
 
@@ -110,23 +110,29 @@ on_install() {
     mkdir -p "$TARGET_DIR/名单配置" "$TARGET_DIR/自定义定时设置"
 
     ui_print ""
-    ui_print "------------- [ 功能定制向导 ] -------------"
+    ui_print "------------- [ 自动清理向导 ] -------------"
     ui_print "  按 [音量+] = 开启，按 [音量-] = 关闭"
-    ui_print "  每按一次对应一个问题，请逐个选择"
-    ui_print "--------------------------------------------"
+    ui_print "  每按一次对应一个问题，安装后可在 WebUI 修改"
+    ui_print "---------------------------------------------"
 
-    ask_feature "1/3" "文件智能分类整理" \
+    ask_feature "1/4" "自动清理总开关" \
+        "关闭后所有自动任务都不会执行，手动清理不受影响"
+    SET_MASTER="$ASK_RESULT"
 
-    ask_feature "2/3" "APK 安装包独立清理" \
-        "仅清理配置下载目录中的 APK，不清理其他应用私有缓存"
+    ask_feature "2/4" "定时清理" \
+        "每天 00:00 自动执行一次黑名单与系统垃圾清理"
+    SET_TIMED="$ASK_RESULT"
+
+    ask_feature "3/4" "APK 安装包清理" \
+        "仅清理下载目录内的安装包，不碰其他应用数据"
     SET_APK="$ASK_RESULT"
 
-    ask_feature "3/3" "卸载模块残留清理" \
-        "仅清理模块目录内明确的 .bak / .backup 备份"
+    ask_feature "4/4" "模块残留清理" \
+        "仅清理本模块目录内明确的 .bak / .backup 备份"
     SET_MOD_RESIDUE="$ASK_RESULT"
 
-    ui_print "--------------------------------------------"
-    ui_print "  向导完成，安装后可在 WebUI 中随时修改"
+    ui_print "---------------------------------------------"
+    ui_print "  向导完成，后续可在 WebUI 概览页随时调整"
     ui_print ""
 
     if [ ! -f "$TARGET_DIR/配置.conf" ]; then
@@ -141,6 +147,8 @@ on_install() {
             echo "${k}=${v}" >> "$f"
         fi
     }
+    set_conf "master_switch" "$SET_MASTER" "$TARGET_DIR/配置.conf"
+    set_conf "timed_cleaning" "$SET_TIMED" "$TARGET_DIR/配置.conf"
     set_conf "apk_cleaning" "$SET_APK" "$TARGET_DIR/配置.conf"
     set_conf "module_residue_cleaning" "$SET_MOD_RESIDUE" "$TARGET_DIR/配置.conf"
 
