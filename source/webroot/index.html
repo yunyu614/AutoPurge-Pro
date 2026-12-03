@@ -29,7 +29,7 @@
     <span class="top-logo">AP</span>
     <div class="top-brand-text">
       <span class="top-name">AutoPurge Pro</span>
-      <span class="top-ver" id="topVersion">v4.5.2</span>
+      <span class="top-ver" id="topVersion">v4.5.3</span>
     </div>
   </div>
   <div class="top-status" id="topStatus"><i class="dot"></i><span>连接中</span></div>
@@ -166,7 +166,7 @@
         </div>
       </div>
       <div class="filter-row">
-        <input class="input" id="cacheFilter" placeholder="搜索应用名或包名" oninput="renderCacheList()" />
+        <input class="input" id="cacheFilter" placeholder="搜索应用名或包名" oninput="onFilterInput()" />
       </div>
       <div class="app-list" id="appList"><div class="empty">尚未扫描</div></div>
       <div class="btn-row" id="moreRow" hidden>
@@ -282,10 +282,16 @@
       <div class="fold-body">
         <div class="note">按每天固定时间执行一次自动清理。需要先打开总开关与「定时清理」。</div>
         <div class="row-item">
-          <div class="row-text"><h4>每天执行时间</h4></div>
+          <div class="row-text"><h4>第一次</h4></div>
           <input class="input tiny-input" id="schedHour" type="number" min="0" max="23" value="0" />
           <span class="sep">:</span>
           <input class="input tiny-input" id="schedMin" type="number" min="0" max="59" value="0" />
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>第二次</h4><p>留空表示每天只执行一次</p></div>
+          <input class="input tiny-input" id="schedHour2" type="number" min="0" max="23" placeholder="—" />
+          <span class="sep">:</span>
+          <input class="input tiny-input" id="schedMin2" type="number" min="0" max="59" placeholder="—" />
         </div>
         <div class="btn-row">
           <button class="btn primary" onclick="saveSchedule()">保存并应用</button>
@@ -326,7 +332,7 @@
 
     <div class="panel">
       <div class="panel-head"><h3>关于</h3></div>
-      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v4.5.2</span></div>
+      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v4.5.3</span></div>
       <div class="row-item"><div class="row-text"><h4>作者</h4></div><span class="val">liancan</span></div>
       <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener">GitHub ↗</a></div>
     </div>

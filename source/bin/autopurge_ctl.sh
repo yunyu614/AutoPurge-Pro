@@ -723,6 +723,35 @@ interval_running() {
     esac
 }
 
+# 设备上的 date 是 toybox，不支持 -d，只能自己算：
+# 先求出今天 00:00 的时间戳，再加上目标时分；若已过去就顺延一天。
+daily_next_epoch() {
+    local h="${1:-0}" m="${2:-0}" h2="${3:-}" m2="${4:-}" now hh mm ss today_start target target2
+    case "$h" in ''|*[!0-9]*) h=0 ;; esac
+    case "$m" in ''|*[!0-9]*) m=0 ;; esac
+    now=$(date +%s 2>/dev/null) || { echo 0; return; }
+    hh=$(date +%H 2>/dev/null); mm=$(date +%M 2>/dev/null); ss=$(date +%S 2>/dev/null)
+    hh=${hh#0}; mm=${mm#0}; ss=${ss#0}
+    case "$hh" in ''|*[!0-9]*) hh=0 ;; esac
+    case "$mm" in ''|*[!0-9]*) mm=0 ;; esac
+    case "$ss" in ''|*[!0-9]*) ss=0 ;; esac
+    today_start=$(( now - hh * 3600 - mm * 60 - ss ))
+    target=$(( today_start + h * 3600 + m * 60 ))
+    [ "$target" -le "$now" ] && target=$(( target + 86400 ))
+
+    # 配了第二个时间点时，取两者中最近的一次
+    case "$h2" in
+        ''|*[!0-9]*) ;;
+        *)
+            case "$m2" in ''|*[!0-9]*) m2=0 ;; esac
+            target2=$(( today_start + h2 * 3600 + m2 * 60 ))
+            [ "$target2" -le "$now" ] && target2=$(( target2 + 86400 ))
+            [ "$target2" -lt "$target" ] && target="$target2"
+            ;;
+    esac
+    echo "$target"
+}
+
 interval_next_epoch() {
     local v
     v=$(sed -n 's/^next=//p' "$TIMING_DIR/interval.state" 2>/dev/null | head -n1 | tr -d ' \r')
@@ -820,8 +849,12 @@ get_status_json() {
     case "$s_interval" in ''|*[!0-9]*) s_interval=6 ;; esac
     s_unit=$(get_conf_val "Set_Interval_Unit" "$TIMING_CONF" "hour")
     case "$s_unit" in minute|hour|day) ;; *) s_unit=hour ;; esac
-    s_next=$(interval_next_epoch)
-    [ "$s_mode" = "interval" ] || s_next=0
+    # daily 模式也要给出下次执行时间，之前这里直接置 0，界面永远显示"尚未计算"
+    case "$s_mode" in
+        interval) s_next=$(interval_next_epoch) ;;
+        daily)    s_next=$(daily_next_epoch "$t1" "$m1" "$t2" "$m2") ;;
+        *)        s_next=0 ;;
+    esac
 
     local disk_info disk_total_kb disk_used_kb disk_avail_kb
     disk_info=$(df -k /data 2>/dev/null | tail -n1)

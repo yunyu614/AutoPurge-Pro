@@ -60,6 +60,7 @@ const STATE = {
   cacheTotal: 0,
   cacheShown: 0,
   cacheHasMore: false,
+  appTotal: 0,
   system: [],
   corpse: [],
   corpsePicked: new Set(),
@@ -69,7 +70,6 @@ const STATE = {
 };
 
 const Bridge = { ready: false, obj: null, moddir: "" };
-let rootQueue = Promise.resolve();
 
 /* ---------- 桥接 ---------- */
 function detectBridge() {
@@ -110,11 +110,8 @@ function execDirect(cmd, timeoutMs = 25000) {
   });
 }
 
-function execCmd(cmd, timeoutMs = 25000) {
-  const run = () => execDirect(cmd, timeoutMs);
-  const r = rootQueue.then(run, run);
-  rootQueue = r.then(() => undefined, () => undefined);
-  return r;
+function execCmd(cmd, timeoutMs = 15000) {
+  return execDirect(cmd, timeoutMs);
 }
 
 function parseLoose(text) {
@@ -129,6 +126,8 @@ function parseLoose(text) {
   if (s >= 0 && e > s) { try { return JSON.parse(raw.slice(s, e + 1)); } catch (_) {} }
   return null;
 }
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function toast(msg) {
   const b = document.getElementById("toastBox");
@@ -183,20 +182,31 @@ function switchPage(id) {
 function openLogs() { switchPage("logs"); }
 
 /* ---------- 概览 ---------- */
-async function refreshOverview() {
+let _ovBusy = false, _ovAt = 0;
+async function refreshOverview(force) {
   if (!Bridge.ready) return;
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 20000);
+  const now = Date.now();
+  if (!force && (_ovBusy || now - _ovAt < 3000)) return;
+  _ovBusy = true;
+  _ovAt = now;
+  try { await _refreshOverviewInner(); } finally { _ovBusy = false; }
+}
+
+async function _refreshOverviewInner() {
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
   const d = parseLoose(r.stdout);
   if (!d) { document.getElementById("topStatus").innerHTML = '<i class="dot off"></i><span>读取失败</span>'; return; }
   document.getElementById("topStatus").innerHTML = '<i class="dot on"></i><span>已连接</span>';
 
-  document.getElementById("ovFiles").textContent = Number(d.total_files || 0).toLocaleString();
-  document.getElementById("ovDirs").textContent = Number(d.total_dirs || 0).toLocaleString();
-  document.getElementById("ovLastFiles").textContent = `上次 ${Number(d.last_run_files || 0)}`;
-  document.getElementById("ovLastDirs").textContent = `上次 ${Number(d.last_run_dirs || 0)}`;
-  document.getElementById("ovFreed").textContent = fmt(Number(d.observed_space_increase_kb || 0) * 1024);
-  document.getElementById("ovRuns").textContent = `执行 ${Number(d.total_runs || 0)} 次`;
-  document.getElementById("ovLastTime").textContent = d.last_clean_time || "—";
+  // status 的统计都在 stats 里，之前从顶层读，永远是 undefined → 界面全 0
+  const st2 = d.stats || {};
+  document.getElementById("ovFiles").textContent = Number(st2.total_files || 0).toLocaleString();
+  document.getElementById("ovDirs").textContent = Number(st2.total_dirs || 0).toLocaleString();
+  document.getElementById("ovLastFiles").textContent = `上次 ${Number(st2.last_run_files || 0)}`;
+  document.getElementById("ovLastDirs").textContent = `上次 ${Number(st2.last_run_dirs || 0)}`;
+  document.getElementById("ovFreed").textContent = fmt(Number(st2.observed_space_increase_kb || 0) * 1024);
+  document.getElementById("ovRuns").textContent = `执行 ${Number(st2.total_runs || 0)} 次`;
+  document.getElementById("ovLastTime").textContent = st2.last_clean_time || "—";
 
   const s = d.schedule || {};
   document.getElementById("ovSchedule").textContent = s.mode === "interval"
@@ -266,7 +276,10 @@ async function runScan() {
     renderCorpseList();
 
     const apps = await scanCmd("apps --count");
-    hint.textContent = `扫描完成 · ${(apps && apps.count) || 0} 个应用 · ${new Date().toLocaleTimeString()}`;
+    STATE.appTotal = (apps && apps.count) || 0;
+    const withCache = STATE.cacheMatched || 0;
+    hint.textContent = `扫描完成 · 共 ${STATE.appTotal} 个应用，${withCache} 个有缓存 · ${new Date().toLocaleTimeString()}`;
+    renderCacheList();
   } catch (e) {
     hint.textContent = `扫描失败：${String(e && e.message ? e.message : e).slice(0, 80)}`;
   } finally {
@@ -275,7 +288,7 @@ async function runScan() {
 }
 
 async function scanCmd(arg) {
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" scan ${arg}`, 120000);
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" scan ${arg}`, 45000);
   const d = parseLoose(r.stdout);
   if (r.errno !== 0 || !d) {
     throw new Error(`scan ${arg} errno=${r.errno} ${String(r.stdout || "").trim().slice(0, 80)}`);
@@ -318,12 +331,20 @@ async function loadMoreCache() {
   }
 }
 
+let _filterTimer = null;
+function onFilterInput() {
+  clearTimeout(_filterTimer);
+  _filterTimer = setTimeout(renderCacheList, 220);
+}
+
 function renderCacheList() {
   const box = document.getElementById("appList");
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
   const list = STATE.cache.filter((x) => !f || x.package.toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f));
 
-  document.getElementById("cacheCount").textContent = STATE.cacheShown;
+  document.getElementById("cacheCount").textContent = STATE.appTotal
+    ? `${STATE.cacheShown} / ${STATE.appTotal}`
+    : String(STATE.cacheShown);
   document.getElementById("sumCache").textContent = fmt(STATE.cacheTotal);
   document.getElementById("moreRow").hidden = !STATE.cacheHasMore;
 
@@ -438,16 +459,17 @@ async function cleanCorpse() {
   btn.disabled = true;
   try {
     const job = await runCleaner(paths);
-    toast("已开始清理残留目录，稍后自动刷新");
-    setTimeout(async () => {
-      const res = await readCleanerResult(job.out);
+    toast("已开始清理残留目录，完成后自动刷新");
+    (async () => {
+      let res = null;
+      for (let i = 0; i < 20 && !res; i++) { await sleep(700); res = await readCleanerResult(job.out); }
       if (res) toast(`清理完成：${res.deleted} 项，释放 ${fmt(res.freed_size)}`);
       const c = await scanCmd("corpse");
       STATE.corpse = (c && c.candidates) || [];
       STATE.corpsePicked = new Set();
       renderCorpseList();
       btn.disabled = false;
-    }, 3000);
+    })();
   } catch (e) {
     toast(String(e.message || e).slice(0, 60));
   } finally {
@@ -464,7 +486,7 @@ async function loadAppSize() {
   btn.disabled = true;
   box.innerHTML = '<div class="empty">统计中，大目录需要十几秒…</div>';
   try {
-    const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" scan appsize 25`, 180000);
+    const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" scan appsize 25`, 90000);
     const d = parseLoose(r.stdout);
     if (!d || !d.items) throw new Error("无数据");
     const total = Number(d.total_all || 0);
@@ -525,13 +547,14 @@ async function cleanSelected() {
   btn.disabled = true;
   try {
     const job = await runCleaner(paths);
-    toast(`已开始清理 ${picked.length} 个应用，稍后自动刷新`);
-    setTimeout(async () => {
-      const res = await readCleanerResult(job.out);
-      if (res) toast(`清理完成：${res.deleted} 项，释放 ${fmt(res.freed_size)}`);
+    toast(`已开始清理 ${picked.length} 个应用，完成后自动刷新`);
+    (async () => {
+      let res = null;
+      for (let i = 0; i < 20 && !res; i++) { await sleep(700); res = await readCleanerResult(job.out); }
+      toast(res ? `清理完成：${res.deleted} 项，释放 ${fmt(res.freed_size)}` : "清理仍在后台执行");
       await resetCacheList();
       btn.disabled = false;
-    }, 3500);
+    })();
   } catch (e) {
     toast(String(e.message || e).slice(0, 60));
     btn.disabled = false;
@@ -547,15 +570,16 @@ async function cleanSystem() {
   btn.disabled = true;
   try {
     const job = await runCleaner(paths);
-    toast("已开始清理系统垃圾，稍后自动刷新");
-    setTimeout(async () => {
-      const res = await readCleanerResult(job.out);
+    toast("已开始清理系统垃圾，完成后自动刷新");
+    (async () => {
+      let res = null;
+      for (let i = 0; i < 20 && !res; i++) { await sleep(700); res = await readCleanerResult(job.out); }
       if (res) toast(`清理完成：${res.deleted} 项，释放 ${fmt(res.freed_size)}`);
       const sys = await scanCmd("system");
       STATE.system = (sys && sys.items) || [];
       renderSystemList();
       btn.disabled = false;
-    }, 3000);
+    })();
   } catch (e) {
     toast(String(e.message || e).slice(0, 60));
   } finally {
@@ -568,15 +592,15 @@ async function toggleMaster(on) { await setConfig("master_switch", on); }
 async function toggleSwitch(key, on) { await setConfig(key, on); }
 
 async function setConfig(key, val) {
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${key} ${val ? "true" : "false"}`, 20000);
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${key} ${val ? "true" : "false"}`, 12000);
   if (r.errno !== 0) { toast("保存失败"); return; }
-  await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 30000);
+  await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
   toast("已保存并应用");
   refreshOverview();
 }
 
 async function applyServices() {
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 30000);
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
   toast(r.errno === 0 ? "服务已启动" : "启动失败");
   refreshOverview();
 }
@@ -584,12 +608,16 @@ async function applyServices() {
 /* ---------- 定时 ---------- */
 async function loadSchedule() {
   if (!Bridge.ready) return;
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 20000);
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
   const d = parseLoose(r.stdout);
   if (!d) return;
   const s = d.schedule || {};
   document.getElementById("schedHour").value = Number(s.t1 ?? 0);
   document.getElementById("schedMin").value = Number(s.m1 ?? 0);
+  const h2 = document.getElementById("schedHour2"), m2 = document.getElementById("schedMin2");
+  const hasSecond = s.t2 !== undefined && s.t2 !== "" && s.t2 !== null;
+  h2.value = hasSecond ? Number(s.t2) : "";
+  m2.value = hasSecond ? Number(s.m2 ?? 0) : "";
   document.getElementById("schedNote").textContent = s.next_run_epoch
     ? `下次执行：${new Date(s.next_run_epoch * 1000).toLocaleString()}`
     : "尚未计算下次执行时间";
@@ -599,14 +627,24 @@ async function loadSchedule() {
 async function saveSchedule() {
   const h = Math.max(0, Math.min(23, Number(document.getElementById("schedHour").value) || 0));
   const m = Math.max(0, Math.min(59, Number(document.getElementById("schedMin").value) || 0));
+  const h2raw = document.getElementById("schedHour2").value.trim();
+  const m2raw = document.getElementById("schedMin2").value.trim();
+  const h2 = h2raw === "" ? "" : Math.max(0, Math.min(23, Number(h2raw) || 0));
+  const m2 = m2raw === "" ? "0" : Math.max(0, Math.min(59, Number(m2raw) || 0));
   const cmd = [
     `F="${FILES.timing_conf}"`, `touch "$F"`,
     `if grep -q '^Set_Mode=' "$F"; then sed -i 's/^Set_Mode=.*/Set_Mode=daily/' "$F"; else echo "Set_Mode=daily" >> "$F"; fi`,
     `if grep -q '^Set_Time1=' "$F"; then sed -i 's/^Set_Time1=.*/Set_Time1=${h}/' "$F"; else echo "Set_Time1=${h}" >> "$F"; fi`,
     `if grep -q '^Set_minute1=' "$F"; then sed -i 's/^Set_minute1=.*/Set_minute1=${m}/' "$F"; else echo "Set_minute1=${m}" >> "$F"; fi`,
+    `if [ -n "${h2}" ]; then
+       if grep -q '^Set_Time2=' "$F"; then sed -i 's/^Set_Time2=.*/Set_Time2=${h2}/' "$F"; else echo "Set_Time2=${h2}" >> "$F"; fi
+       if grep -q '^Set_minute2=' "$F"; then sed -i 's/^Set_minute2=.*/Set_minute2=${m2}/' "$F"; else echo "Set_minute2=${m2}" >> "$F"; fi
+     else
+       sed -i '/^Set_Time2=/d; /^Set_minute2=/d' "$F"
+     fi`,
     `"${SHELL}" "${FILES.timing_sh}" >/dev/null 2>&1`, `echo ok`,
   ].join("; ");
-  const r = await execCmd(cmd, 40000);
+  const r = await execCmd(cmd, 20000);
   toast(r.errno === 0 ? "定时已应用" : "保存失败");
   loadSchedule();
 }
@@ -747,12 +785,21 @@ async function triggerCleanup(mode, btnId) {
   if (!Bridge.ready) { toast("未连接 Root"); return; }
   const btn = document.getElementById(btnId);
   if (btn) btn.disabled = true;
+  const out = "/data/local/tmp/ap_clean_run.json";
   try {
-    const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" clean ${mode}`, 300000);
-    const d = parseLoose(r.stdout);
-    toast(d ? `完成：${d.run_files || 0} 文件，${fmt((d.freed_kb || 0) * 1024)}` : `结束 errno=${r.errno}`);
-    refreshOverview();
-  } finally {
+    // 后台执行，立即返回；界面不再等整轮清理跑完
+    await execCmd(`rm -f ${out}; nohup ${SHELL} "${CTL_SCRIPT}" clean ${mode} > ${out} 2>&1 &`, 8000);
+    toast("清理已在后台开始");
+    (async () => {
+      let res = null;
+      for (let i = 0; i < 30 && !res; i++) { await sleep(1000); res = await readCleanerResult(out); }
+      if (res) toast(`完成：${res.run_files || 0} 文件，释放 ${fmt((res.freed_kb || 0) * 1024)}`);
+      else toast("清理仍在后台执行");
+      if (btn) btn.disabled = false;
+      refreshOverview(true);
+    })();
+  } catch (e) {
+    toast(String(e.message || e).slice(0, 60));
     if (btn) btn.disabled = false;
   }
 }

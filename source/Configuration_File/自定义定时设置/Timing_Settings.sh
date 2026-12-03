@@ -184,6 +184,26 @@ else
   case "$MINUTE" in ''|*[!0-9]*) MINUTE=0 ;; esac
 fi
 
+# 第二个执行时间（可选）：配置里一直有 Set_Time2，但脚本从没读过，
+# 等于界面上写着两次、实际只跑一次。这里补上。
+HOUR2="$(getv Set_Time2 "$CONFIG_FILE")"
+MINUTE2="$(getv Set_minute2 "$CONFIG_FILE")"
+HAS_SECOND=0
+if [ "$MODE" = "daily" ]; then
+  case "$HOUR2" in
+    ''|*[!0-9]*) HAS_SECOND=0 ;;
+    *)
+      case "$MINUTE2" in ''|*[!0-9]*) MINUTE2=0 ;; esac
+      if [ "$HOUR2" -ge 0 ] 2>/dev/null && [ "$HOUR2" -le 23 ] 2>/dev/null && [ "$MINUTE2" -ge 0 ] 2>/dev/null && [ "$MINUTE2" -le 59 ] 2>/dev/null; then
+        HOUR2="$(echo "$HOUR2" | sed 's/^0*//')"; [ -n "$HOUR2" ] || HOUR2=0
+        MINUTE2="$(echo "$MINUTE2" | sed 's/^0*//')"; [ -n "$MINUTE2" ] || MINUTE2=0
+        # 与第一个时间相同就不重复写
+        if [ "$HOUR2" != "$HOUR" ] || [ "$MINUTE2" != "$MINUTE" ]; then HAS_SECOND=1; fi
+      fi
+      ;;
+  esac
+fi
+
 INTERVAL_N="$(getv Set_Interval "$CONFIG_FILE")"
 INTERVAL_UNIT="$(getv Set_Interval_Unit "$CONFIG_FILE")"
 [ -n "$INTERVAL_N" ] || INTERVAL_N=6
@@ -231,6 +251,9 @@ fi
 stop_interval
 mkdir -p "$CRON_DIR" || { echo "错误：无法创建定时目录"; exit 1; }
 printf '%s %s * * * /system/bin/sh %s/Main.sh\n' "$MINUTE" "$HOUR" "$MODDIR" > "$TMP_FILE" || { echo "错误：写入 Cron 文件失败"; exit 1; }
+if [ "$HAS_SECOND" = "1" ]; then
+  printf '%s %s * * * /system/bin/sh %s/Main.sh\n' "$MINUTE2" "$HOUR2" "$MODDIR" >> "$TMP_FILE" || { echo "错误：写入第二个 Cron 条目失败"; exit 1; }
+fi
 chmod 600 "$TMP_FILE" 2>/dev/null
 mv -f "$TMP_FILE" "$CRON_FILE" || { echo "错误：更新 Cron 文件失败"; exit 1; }
 
@@ -238,7 +261,11 @@ mv -f "$TMP_FILE" "$CRON_FILE" || { echo "错误：更新 Cron 文件失败"; ex
 if [ -f "$PID_FILE" ]; then
   OLD_PID="$(cat "$PID_FILE" 2>/dev/null | tr -d ' \r\n')"
   if pid_is_ours "$OLD_PID"; then
-    echo "定时服务已运行，配置已更新：每天 $(printf '%02d:%02d' "$HOUR" "$MINUTE")"
+    if [ "$HAS_SECOND" = "1" ]; then
+      echo "定时服务已运行，配置已更新：每天 $(printf '%02d:%02d' "$HOUR" "$MINUTE") 与 $(printf '%02d:%02d' "$HOUR2" "$MINUTE2")"
+    else
+      echo "定时服务已运行，配置已更新：每天 $(printf '%02d:%02d' "$HOUR" "$MINUTE")"
+    fi
     exit 0
   fi
   rm -f "$PID_FILE"
