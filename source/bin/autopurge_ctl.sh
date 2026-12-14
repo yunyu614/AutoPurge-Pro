@@ -1150,7 +1150,7 @@ scan_cmd() {
             "$eng" cache --min "$min" --limit "$limit" --offset "$offset" --whitelist "$WHITELIST"
             ;;
         system)
-            "$eng" system --rules "$rules"
+            "$eng" system --rules "$rules" --whitelist "$WHITELIST"
             ;;
         corpse)
             "$eng" corpse
