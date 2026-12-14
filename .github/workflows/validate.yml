@@ -109,14 +109,14 @@ jobs:
           cat > "$tmp/module/engine/autopurge_scan" <<'SH'
           #!/bin/sh
           sleep 3
-          printf '%s\\n' '{"ok":true,"deleted":0,"failed":0,"rejected":0,"freed_size":0}'
+          printf '%s\n' '{"ok":true,"deleted":0,"failed":0,"rejected":0,"freed_size":0}'
           SH
           chmod 755 "$tmp/module/engine/autopurge_scan"
-          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \\
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh clean_scan apply > "$tmp/first.out" 2>&1 &
           first_pid=$!
           sleep 1
-          second="$(AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \\
+          second="$(AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh clean_scan apply </dev/null)"
           wait "$first_pid"
           grep -q 'already_running' <<< "$second"
