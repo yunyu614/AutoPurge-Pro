@@ -353,8 +353,12 @@ async function scanFiles() {
       esc(String(x.path).split("/").pop()) + '</h4><p>' + esc(x.path) +
       '</p></div><strong>' + fmt(x.size || 0) + '</strong></div>').join("") ||
       '<div class="empty">没有大文件记录</div>';
-    hint.textContent = "扫描完成 · " + Number(d.files || 0).toLocaleString() +
-      " 个文件 · 总占用 " + fmt(d.total_bytes || 0);
+    const partial = d.truncated === true;
+    const errors = Number(d.errors || 0);
+    hint.textContent = (partial ? "已达到扫描上限，以下为部分结果 · " : "扫描完成 · ") +
+      Number(d.files || 0).toLocaleString() + " 个文件 · 总占用 " + fmt(d.total_bytes || 0) +
+      (d.scanned_entries ? " · 检查 " + Number(d.scanned_entries).toLocaleString() + " 项" : "") +
+      (errors ? " · 跳过/读取失败 " + errors + " 处" : "");
   } catch (e) {
     hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
   } finally {
