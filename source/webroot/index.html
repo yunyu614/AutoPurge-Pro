@@ -240,6 +240,12 @@
       <div id="fileTopList" class="app-list"><div class="empty">尚未扫描</div></div>
     </div>
     <div class="panel">
+      <div class="panel-head"><h3>重复文件识别</h3><button class="btn tiny" id="btnScanDuplicates" onclick="scanDuplicates()">扫描重复项</button></div>
+      <div class="note">只读查找共享存储中大于 1 MB 的重复文件。先按大小筛选，再计算哈希并逐字节核验；不自动删除，也不提供一键批量删除。</div>
+      <div id="duplicateScanHint" class="scan-hint">尚未扫描</div>
+      <div id="duplicateList" class="app-list"><div class="empty">尚未识别重复文件</div></div>
+    </div>
+    <div class="panel">
       <div class="panel-head"><h3>安装包扫描</h3><button class="btn tiny" id="btnScanApks" onclick="scanApks()">扫描 APK</button></div>
       <div class="note">识别 APK / XAPK / APKS / APKM，并检查 ZIP 文件头。当前不解析应用包名、版本和签名证书；安装包自动清理由概览页的独立开关控制。</div>
       <div id="apkScanHint" class="scan-hint">尚未扫描</div>
