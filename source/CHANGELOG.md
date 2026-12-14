@@ -2,7 +2,7 @@
 
 The installable module is built from this directory. The authoritative project overview and user-facing feature description live in the repository-root README.md and MODULE_DESCRIPTION.md.
 
-Current baseline: AutoPurge Pro v5.0.1-dev (versionCode 5001).
+Current baseline: AutoPurge Pro v5.0.1 (versionCode 5001).
 
 - Shell control and scheduling: bin/
 - Native scanner source and runtime binary: engine/
