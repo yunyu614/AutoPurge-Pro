@@ -787,7 +787,6 @@ get_status_json() {
     mt=$(norm_bool "$mt" true)
     logc=$(norm_bool "$logc" true)
     modres=$(norm_bool "$modres" false)
-    fileorg=$(norm_bool "$fileorg" false)
     blacklistc=$(norm_bool "$blacklistc" true)
     case "$logsize" in 512K|1M|2M|5M|10M) ;; *) logsize=2M ;; esac
 
