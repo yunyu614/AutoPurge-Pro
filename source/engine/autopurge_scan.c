@@ -552,7 +552,10 @@ static void expand_and_scan(const char *pattern, uint64_t *total, int *hits) {
     closedir(d);
 }
 
-static int cmd_system(const char *rules_file) {
+static int path_is_allowed(const char *path);
+static void load_whitelist(const char *file);
+
+static int cmd_system(const char *rules_file, const char *whitelist_file) {
     char brand[64] = "unknown", manuf[64] = "unknown";
     read_prop("ro.product.brand", brand, sizeof(brand));
     read_prop("ro.product.manufacturer", manuf, sizeof(manuf));
@@ -565,6 +568,7 @@ static int cmd_system(const char *rules_file) {
     else if (strcasestr(b, "samsung")) snprintf(vendor, sizeof(vendor), "samsung");
     else snprintf(vendor, sizeof(vendor), "generic");
 
+    load_whitelist(whitelist_file);
     int n = load_rules(rules_file, vendor);
     if (n < 0) return 2;
 
@@ -589,7 +593,10 @@ static int cmd_system(const char *rules_file) {
         json_str(r->risk);
         printf(",\"desc\":");
         json_str(r->desc);
-        printf(",\"category\":\"system_junk\"}");
+        int cleanup_allowed = (!strcmp(r->risk, "L1") || !strcmp(r->risk, "L2")) &&
+            !strchr(r->path, 42) && path_is_allowed(r->path);
+        printf(",\"category\":\"system_junk\",\"cleanup_allowed\":%s}",
+            cleanup_allowed ? "true" : "false");
     }
     printf("],\"total_size\":%llu,\"errors\":%ld}\n", (unsigned long long)total, g_err_count);
     return 0;
@@ -614,15 +621,20 @@ static int cmd_system(const char *rules_file) {
  * 不允许把 /cache、/data/log、/data/user/0 等父目录作为递归清理根。
  */
 static const char *g_allowed_roots[] = {
+    /* Exact log roots: cleaning empties their contents but preserves the root. */
     "/data/anr",
     "/data/tombstones",
     "/data/vendor/log",
     "/data/miui/logs",
-    "/data/xiaomi/logs",
     "/data/miui/debug_log",
     "/data/oppo/log",
     "/data/oplus/log",
     "/data/vivo/log",
+    "/data/log/hwlog",
+    "/data/hwlog",
+    "/data/log/dumpstate",
+    "/storage/emulated/0/MIUI/debug_log",
+    "/storage/emulated/0/MIUI/log",
 };
 #define ALLOWED_ROOT_COUNT ((int)(sizeof(g_allowed_roots)/sizeof(g_allowed_roots[0])))
 
@@ -834,7 +846,7 @@ static int path_is_allowed(const char *path) {
     for (int i = 0; i < ALLOWED_ROOT_COUNT; i++) {
         const char *r = g_allowed_roots[i];
         size_t rl = strlen(r);
-        if (strncmp(path, r, rl) == 0 && path[rl] == '/') return 1;
+        if (strncmp(path, r, rl) == 0 && (path[rl] == '\0' || path[rl] == '/')) return 1;
     }
     return 0;
 }
@@ -1323,8 +1335,12 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(c, "system")) {
         const char *rf = DEFAULT_RULES;
-        for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "--rules") && i + 1 < argc) rf = argv[++i];
-        return cmd_system(rf);
+        const char *wl = NULL;
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--rules") && i + 1 < argc) rf = argv[++i];
+            else if (!strcmp(argv[i], "--whitelist") && i + 1 < argc) wl = argv[++i];
+        }
+        return cmd_system(rf, wl);
     }
     usage();
     return 1;
