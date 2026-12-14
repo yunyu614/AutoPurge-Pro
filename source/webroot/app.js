@@ -57,6 +57,7 @@ const APP_NAMES = {
 const STATE = {
   apps: [],
   cache: [],
+  cacheAll: [],
   cacheTotal: 0,
   cacheShown: 0,
   cacheHasMore: false,
@@ -458,35 +459,36 @@ async function scanDuplicates() {
 /* ---------- 应用缓存（分页） ---------- */
 async function resetCacheList() {
   STATE.cache = [];
+  STATE.cacheAll = [];
   STATE.selected = new Set();
   STATE.cacheShown = 0;
   STATE.cacheTruncated = false;
-  const d = await scanCmd(`cache 0 ${PAGE_SIZE} 0`);
+  /* Native discovery is expensive; fetch once and paginate locally to avoid rescanning
+     every app cache directory on each tap of "load more". */
+  const d = await scanCmd("cache 0 0 0", 120000);
   STATE.cacheTruncated = d.truncated === true;
   STATE.cacheTotal = Number(d.total_size || 0);
   STATE.cacheMatched = Number(d.matched || 0);
-  const items = (d.items || []);
-  STATE.cache.push(...items);
-  STATE.cacheShown = items.length;
-  /* Scan results are deliberately not preselected for destructive actions. */
-  STATE.selected = new Set();
-  STATE.cacheHasMore = STATE.cacheShown < STATE.cacheMatched;
+  STATE.cacheAll = Array.isArray(d.items) ? d.items : [];
+  STATE.cache = STATE.cacheAll.slice(0, PAGE_SIZE);
+  STATE.cacheShown = STATE.cache.length;
+  STATE.cacheHasMore = STATE.cacheShown < STATE.cacheAll.length;
   renderCacheList();
 }
 
 async function loadMoreCache() {
   const btn = document.getElementById("btnMore");
+  if (!btn || btn.disabled) return;
   btn.disabled = true;
   try {
-    const d = await scanCmd(`cache 0 ${PAGE_SIZE} ${STATE.cacheShown}`);
-    STATE.cacheTruncated = STATE.cacheTruncated || d.truncated === true;
-    const items = (d.items || []);
-    STATE.cache.push(...items);
-    STATE.cacheShown += items.length;
-    /* Newly paginated results also require explicit selection. */
-    STATE.cacheHasMore = STATE.cacheShown < STATE.cacheMatched;
-    renderCacheList();
-    if (!items.length) toast("没有更多了");
+    const next = STATE.cacheAll.slice(STATE.cacheShown, STATE.cacheShown + PAGE_SIZE);
+    if (!next.length) { STATE.cacheHasMore = false; toast("没有更多了"); }
+    else {
+      STATE.cache.push(...next);
+      STATE.cacheShown += next.length;
+      STATE.cacheHasMore = STATE.cacheShown < STATE.cacheAll.length;
+      renderCacheList();
+    }
   } catch (e) {
     toast(`加载失败：${String(e.message || e).slice(0, 90)}`);
   } finally {
