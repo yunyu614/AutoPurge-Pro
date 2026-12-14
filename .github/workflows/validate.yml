@@ -171,7 +171,7 @@ jobs:
           from pathlib import Path
           c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
           start = c.index("static int cmd_corpse(void)")
-          end = c.index("/*\\n * 品牌检测", start)
+          end = c.index("品牌检测", start)
           corpse = c[start:end]
           assert 'resolve_shared_scan_root("/sdcard", shared_root' in corpse
           assert 'if (errno != ENOENT && errno != ENOTDIR) g_err_count++;' in corpse
