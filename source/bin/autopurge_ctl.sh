@@ -1212,7 +1212,10 @@ scan_cmd() {
             ;;
         storage)
             local root="${3:-/sdcard}"
-            case "$root" in /*) ;; *) root=/sdcard ;; esac
+            case "$root" in
+                /sdcard|/storage/emulated/0|/data/media/0) root=/data/media/0 ;;
+                *) echo '{"ok":false,"error":"unsupported_scan_root"}'; return 1 ;;
+            esac
             "$eng" storage "$root"
             ;;
         duplicates)
