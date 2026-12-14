@@ -542,13 +542,15 @@ async function cleanCorpse() {
     const job = await runCleaner(paths);
     toast("已开始清理残留目录，完成后自动刷新");
     (async () => {
-      let res = null;
-      for (let i = 0; i < 20 && !res; i++) { await sleep(700); res = await readCleanerResult(job.out); }
-      if (res) toast(`清理完成：${res.deleted} 项，释放 ${fmt(res.freed_size)}`);
-      const c = await scanCmd("corpse");
-      STATE.corpse = (c && c.candidates) || [];
-      STATE.corpsePicked = new Set();
-      renderCorpseList();
+      const res = await waitCleanerResult(job.out);
+      if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+      else if (res && res.ok === true) {
+        toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
+        const c = await scanCmd("corpse");
+        STATE.corpse = (c && c.candidates) || [];
+        STATE.corpsePicked = new Set();
+        renderCorpseList();
+      } else toast("清理仍在后台执行，列表暂未刷新");
       btn.disabled = false;
     })();
   } catch (e) {
@@ -619,7 +621,24 @@ async function runCleaner(paths) {
 async function readCleanerResult(out) {
   if (!out) return null;
   const r = await execCmd(`cat ${out} 2>/dev/null`, 8000);
-  return parseLoose(r.stdout);
+  const result = parseLoose(r.stdout);
+  if (!result || typeof result !== "object") return null;
+  if (result.error === "already_running") return result;
+  if (result.ok === true || result.status === "ok" || result.status === "error") return result;
+  return null;
+}
+
+async function waitCleanerResult(out, timeoutMs = 120000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await readCleanerResult(out);
+    if (result) {
+      await execCmd(`rm -f '${out}'`, 5000);
+      return result;
+    }
+    await sleep(1000);
+  }
+  return null;
 }
 
 async function cleanSelected() {
@@ -629,6 +648,10 @@ async function cleanSelected() {
   try { full = await scanCmd("cache 0 0 0"); }
   catch (e) { toast(`获取清单失败：${String(e.message || e).slice(0, 50)}`); return; }
 
+  if (full.truncated === true) {
+    toast("缓存扫描未完成，已阻止清理；请缩小扫描范围后重试");
+    return;
+  }
   const picked = (full.items || []).filter((x) => STATE.selected.has(x.package));
   const paths = [];
   picked.forEach((it) => (it.paths || []).forEach((p) => paths.push(p)));
@@ -642,10 +665,12 @@ async function cleanSelected() {
     const job = await runCleaner(paths);
     toast(`已开始清理 ${picked.length} 个应用，完成后自动刷新`);
     (async () => {
-      let res = null;
-      for (let i = 0; i < 20 && !res; i++) { await sleep(700); res = await readCleanerResult(job.out); }
-      toast(res ? `清理完成：${res.deleted} 项，释放 ${fmt(res.freed_size)}` : "清理仍在后台执行");
-      await resetCacheList();
+      const res = await waitCleanerResult(job.out);
+      if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+      else if (res && res.ok === true) {
+        toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
+        await resetCacheList();
+      } else toast("清理仍在后台执行，列表暂未刷新");
       btn.disabled = false;
     })();
   } catch (e) {
@@ -666,12 +691,14 @@ async function cleanSystem() {
     const job = await runCleaner(paths);
     toast("已开始清理系统垃圾，完成后自动刷新");
     (async () => {
-      let res = null;
-      for (let i = 0; i < 20 && !res; i++) { await sleep(700); res = await readCleanerResult(job.out); }
-      if (res) toast(`清理完成：${res.deleted} 项，释放 ${fmt(res.freed_size)}`);
-      const sys = await scanCmd("system");
-      STATE.system = (sys && sys.items) || [];
-      renderSystemList();
+      const res = await waitCleanerResult(job.out);
+      if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+      else if (res && res.ok === true) {
+        toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
+        const sys = await scanCmd("system");
+        STATE.system = (sys && sys.items) || [];
+        renderSystemList();
+      } else toast("清理仍在后台执行，列表暂未刷新");
       btn.disabled = false;
     })();
   } catch (e) {
