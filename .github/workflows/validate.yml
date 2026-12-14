@@ -165,6 +165,27 @@ jobs:
           assert os.path.exists(sys.argv[2]), "secondary-user private files were deleted"
           print("multi-user cache boundary tests passed")
           PY
+          # Verify packages.list UID/dataDir are used to derive all three user-10 cache roots.
+          sudo mkdir -p /data/system "$user10/cache" /data/user_de/10/com.autopurge.test/cache "$shared10/cache"
+          printf 'com.autopurge.test 1010001 0 %s default 3003\\n' "$user10" | sudo tee /data/system/packages.list >/dev/null
+          printf 'ce' | sudo tee "$user10/cache/ce.tmp" >/dev/null
+          printf 'de' | sudo tee /data/user_de/10/com.autopurge.test/cache/de.tmp >/dev/null
+          printf 'external' | sudo tee "$shared10/cache/external.tmp" >/dev/null
+          sudo /tmp/autopurge_scan_check cache --limit 10 --offset 0 > /tmp/autopurge-cache-user10.json
+          python3 - /tmp/autopurge-cache-user10.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["scanned_apps"] == 1, result
+          assert result["matched"] == 1, result
+          item = result["items"][0]
+          assert item["uid"] == 1010001, item
+          assert item["paths"] == [
+              "/data/user/10/com.autopurge.test/cache",
+              "/data/user_de/10/com.autopurge.test/cache",
+              "/storage/emulated/10/Android/data/com.autopurge.test/cache",
+          ], item
+          print("packages.list multi-user cache discovery tests passed")
+          PY
 
       - name: Check WebUI JavaScript syntax
         run: node --check source/webroot/app.js
