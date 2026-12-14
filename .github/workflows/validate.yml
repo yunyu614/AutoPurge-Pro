@@ -152,7 +152,7 @@ jobs:
           # Secondary Android users must receive the same exact-cache boundary.
           user10=/data/user/10/com.autopurge.test
           shared10=/storage/emulated/10/Android/data/com.autopurge.test
-          trap 'sudo rm -rf "$root" "$outside" "$user10" "$shared10"' EXIT
+          trap 'sudo rm -rf "$root" "$outside" "$user10" "$shared10" /data/user_de/10/com.autopurge.test /data/system/packages.list' EXIT
           sudo mkdir -p "$user10/cache" "$user10/files" "$shared10/cache"
           printf 'user10-cache' | sudo tee "$user10/cache/item.tmp" >/dev/null
           printf 'user10-private' | sudo tee "$user10/files/keep.db" >/dev/null
