@@ -699,9 +699,15 @@ jobs:
           duplicates = [key for key, count in Counter(audit.ids).items() if count > 1]
           assert not duplicates, f"duplicate HTML IDs: {duplicates}"
           assert len(audit.tabs) == 4, f"expected four main navigation tabs, got {audit.tabs}"
-          assert 'id="topVersion">v5.0.0-dev' in html
-          assert 'id="aboutVersion">v5.0.0-dev' in html
-          print("WebUI IDs, four-tab navigation and version labels passed")
+          prop = Path("source/module.prop").read_text(encoding="utf-8")
+          import re
+          version = re.search(r"^version=(.+)$", prop, re.MULTILINE)
+          assert version, "module.prop version missing"
+          expected = version.group(1).strip()
+          for element_id in ("topVersion", "mineVersion", "aboutVersion"):
+              assert f'id="{element_id}">{expected}' in html, f"{element_id} does not match module.prop"
+          assert "updateJson=https://modules.kernelsu.org/api/v1/modules/Clear_Rubbish/update.json" in prop
+          print("WebUI IDs, four-tab navigation, version labels and KernelSU update endpoint passed")
           PY
 
   build-module:
