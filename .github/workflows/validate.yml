@@ -93,6 +93,28 @@ jobs:
       - name: Compile native scanner on host for source validation
         run: cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
 
+      - name: Test read-only APK archive discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/nested"
+          printf 'PK\\003\\004valid' > "$root/nested/good.APK"
+          printf 'not-a-zip' > "$root/broken.apkm"
+          ln -s "$root" "$root/nested/loop"
+          /tmp/autopurge_scan_check apk "$root" --limit 20 > "$root/result.json"
+          python3 - "$root/result.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["total"] == 2, result
+          items = {item["name"]: item for item in result["items"]}
+          assert items["good.APK"]["zip_header_valid"] is True, items
+          assert items["broken.apkm"]["zip_header_valid"] is False, items
+          assert result["truncated"] is False, result
+          print("APK archive discovery tests passed")
+          PY
+
       - name: Test native cleanup boundaries and symlink containment
         shell: bash
         run: |
