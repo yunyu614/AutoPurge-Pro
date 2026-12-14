@@ -66,6 +66,7 @@ const STATE = {
   system: [],
   corpse: [],
   corpseTruncated: false,
+  corpseErrors: 0,
   corpsePicked: new Set(),
   selected: new Set(),
   apkItems: [],
@@ -281,6 +282,7 @@ async function runScan() {
     const corpse = await scanCmd("corpse");
     STATE.corpse = (corpse && corpse.candidates) || [];
     STATE.corpseTruncated = corpse && corpse.truncated === true;
+    STATE.corpseErrors = Number(corpse && corpse.errors || 0);
     // 默认一个都不勾：残留里可能有游戏预下载，删了要重下几十 GB
     STATE.corpsePicked = new Set();
     renderCorpseList();
@@ -288,7 +290,7 @@ async function runScan() {
     const apps = await scanCmd("apps --count");
     STATE.appTotal = (apps && apps.count) || 0;
     const withCache = STATE.cacheMatched || 0;
-    hint.textContent = `扫描完成 · 共 ${STATE.appTotal} 个应用，${withCache} 个有缓存 · ${new Date().toLocaleTimeString()}`;
+    hint.textContent = `扫描完成 · 共 ${STATE.appTotal} 个应用，${withCache} 个有缓存${STATE.corpseErrors ? ` · 卸载残留读取异常 ${STATE.corpseErrors} 处` : ""}${STATE.corpseTruncated ? " · 残留扫描不完整" : ""} · ${new Date().toLocaleTimeString()}`;
     renderCacheList();
   } catch (e) {
     hint.textContent = `扫描失败：${String(e && e.message ? e.message : e).slice(0, 80)}`;
@@ -596,13 +598,22 @@ function renderSystemList() {
 /* ---------- 卸载残留（可勾选清理） ---------- */
 function renderCorpseList() {
   const box = document.getElementById("corpseList");
-  document.getElementById("corpseCount").textContent = STATE.corpseTruncated
-    ? `部分扫描 · ${STATE.corpse.length}`
-    : STATE.corpse.length;
+  document.getElementById("corpseCount").textContent = STATE.corpseErrors
+    ? `读取异常 ${STATE.corpseErrors} 处 · ${STATE.corpse.length}`
+    : STATE.corpseTruncated
+      ? `部分扫描 · ${STATE.corpse.length}`
+      : STATE.corpse.length;
   const total = STATE.corpse.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("sumCorpse").textContent = fmt(total);
   document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0;
-  if (!STATE.corpse.length) { box.innerHTML = '<div class="empty">没有发现卸载残留</div>'; return; }
+  if (!STATE.corpse.length) {
+    box.innerHTML = STATE.corpseErrors
+      ? '<div class="empty">残留目录读取不完整，请检查 Root 权限或存储访问权限</div>'
+      : STATE.corpseTruncated
+        ? '<div class="empty">扫描达到安全上限，当前结果不完整</div>'
+        : '<div class="empty">没有发现卸载残留</div>';
+    return;
+  }
   box.innerHTML = STATE.corpse.map((it) => {
     const eligible = it.cleanup_allowed === true || it.manual_confirm_only === true;
     const on = STATE.corpsePicked.has(it.path);
