@@ -546,7 +546,7 @@ function renderCacheList() {
     const ic = iconOf(it.package);
     return `
       <div class="app-row ${on ? "picked" : ""}" data-pkg="${esc(it.package)}">
-        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} onchange="togglePick('${esc(it.package)}', this.checked)" /></label>
+        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${STATE.cacheTruncated || STATE.cacheErrors > 0 ? "disabled" : ""} onchange="togglePick('${esc(it.package)}', this.checked)" /></label>
         <div class="app-icon" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
         <div class="app-meta">
           <div class="app-name">${esc(appName(it.package))}</div>
@@ -559,6 +559,7 @@ function renderCacheList() {
 }
 
 function togglePick(pkg, on) {
+  if (STATE.cacheTruncated || STATE.cacheErrors > 0) return;
   if (on) STATE.selected.add(pkg); else STATE.selected.delete(pkg);
   const row = document.querySelector(`.app-row[data-pkg="${CSS.escape(pkg)}"]`);
   if (row) row.classList.toggle("picked", on);
@@ -566,6 +567,7 @@ function togglePick(pkg, on) {
 }
 
 function selectAllApps(on) {
+  if (STATE.cacheTruncated || STATE.cacheErrors > 0) { toast("缓存扫描不完整或存在读取异常，暂不能选择清理"); return; }
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
   STATE.cache.forEach((it) => {
     const match = !f || it.package.toLowerCase().includes(f) || appName(it.package).toLowerCase().includes(f);
@@ -580,7 +582,7 @@ function updateSelSummary() {
   const n = picked.length;
   const total = picked.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("selSummary").textContent = n ? `已选 ${n} 个 · ${fmt(total)}` : "未选择";
-  document.getElementById("btnCleanSel").disabled = n === 0;
+  document.getElementById("btnCleanSel").disabled = n === 0 || STATE.cacheTruncated || STATE.cacheErrors > 0;
 }
 
 /* ---------- 系统垃圾 ---------- */
