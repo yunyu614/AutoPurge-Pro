@@ -1657,23 +1657,50 @@ static int cmp_appsize(const void *a, const void *b) {
 }
 
 static int resolve_user_media_root(int user_id, char *resolved, size_t cap) {
+    static int cached_users[64];
+    static int cached_status[64];
+    static char cached_roots[64][PATH_LEN];
+    static int cached_count = 0;
     if (user_id < 0 || !resolved || cap == 0) return -1;
-    if (user_id == 0) return resolve_shared_scan_root("/sdcard", resolved, cap);
-    char physical[PATH_LEN], fuse[PATH_LEN];
-    int a = snprintf(physical, sizeof(physical), "/data/media/%d", user_id);
-    int b = snprintf(fuse, sizeof(fuse), "/storage/emulated/%d", user_id);
-    if (a < 0 || (size_t)a >= sizeof(physical) || b < 0 || (size_t)b >= sizeof(fuse)) return -1;
-    const char *candidates[] = {physical, fuse};
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        DIR *probe = opendir(candidates[i]);
-        if (!probe) continue;
-        closedir(probe);
-        size_t len = strlen(candidates[i]);
+    for (int i = 0; i < cached_count; i++) {
+        if (cached_users[i] != user_id) continue;
+        if (cached_status[i] != 0) return -2; /* 已知不可访问，不重复计错 */
+        size_t len = strlen(cached_roots[i]);
         if (len + 1 > cap) return -1;
-        memcpy(resolved, candidates[i], len + 1);
+        memcpy(resolved, cached_roots[i], len + 1);
         return 0;
     }
-    return -1;
+    if (cached_count >= 64) return -1;
+    char candidate[PATH_LEN] = {0};
+    int status = -1;
+    if (user_id == 0) {
+        status = resolve_shared_scan_root("/sdcard", candidate, sizeof(candidate));
+    } else {
+        char physical[PATH_LEN], fuse[PATH_LEN];
+        int a = snprintf(physical, sizeof(physical), "/data/media/%d", user_id);
+        int b = snprintf(fuse, sizeof(fuse), "/storage/emulated/%d", user_id);
+        if (a >= 0 && (size_t)a < sizeof(physical) &&
+            b >= 0 && (size_t)b < sizeof(fuse)) {
+            const char *candidates[] = {physical, fuse};
+            for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+                DIR *probe = opendir(candidates[i]);
+                if (!probe) continue;
+                closedir(probe);
+                snprintf(candidate, sizeof(candidate), "%s", candidates[i]);
+                status = 0;
+                break;
+            }
+        }
+    }
+    int slot = cached_count++;
+    cached_users[slot] = user_id;
+    cached_status[slot] = status;
+    if (status != 0) return -1;
+    snprintf(cached_roots[slot], sizeof(cached_roots[slot]), "%s", candidate);
+    size_t len = strlen(candidate);
+    if (len + 1 > cap) return -1;
+    memcpy(resolved, candidate, len + 1);
+    return 0;
 }
 
 static int cmd_appsize(int limit) {
@@ -1707,7 +1734,8 @@ static int cmd_appsize(int limit) {
             }
         } else {
             /* 外部存储不可访问时不能伪装成完整结果；私有 dataDir 仍可独立统计。 */
-            g_err_count++;
+            if (resolve_user_media_root(android_user, media_root, sizeof(media_root)) == -1)
+                g_err_count++;
         }
         if (d + e + o == 0) continue;
 
