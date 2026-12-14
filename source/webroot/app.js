@@ -1176,6 +1176,9 @@ async function retryBridge() {
 /* ---------- 启动 ---------- */
 window.addEventListener("DOMContentLoaded", () => {
   initPalette();
+  const mineVersion = document.getElementById("mineVersion");
+  const topVersion = document.getElementById("topVersion");
+  if (mineVersion && topVersion) mineVersion.textContent = topVersion.textContent;
   detectBridge();
   const banner = document.getElementById("bridgeBanner");
   if (!Bridge.ready) {
