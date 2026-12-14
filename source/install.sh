@@ -1,5 +1,5 @@
 ##########################################################################################
-# AutoPurge Pro v5.0.1-dev 安装脚本
+# AutoPurge Pro v5.0.1 安装脚本
 # Author: liancan
 ##########################################################################################
 SKIPMOUNT=false
@@ -88,7 +88,7 @@ ask_feature() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v5.0.1-dev"
+    ui_print "   AutoPurge Pro v5.0.1"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
     ui_print " - 应用缓存、系统规则与卸载残留扫描"
@@ -109,24 +109,20 @@ on_install() {
     mkdir -p "$TARGET_DIR/名单配置" "$TARGET_DIR/自定义定时设置"
 
     ui_print ""
-    ui_print "------------- [ 自动清理向导 ] -------------"
+    ui_print "------------- [ 初始配置向导 ] -------------"
     ui_print "  按 [音量+] = 开启，按 [音量-] = 关闭"
     ui_print "  每按一次对应一个问题，安装后可在 WebUI 修改"
     ui_print "---------------------------------------------"
 
-    ask_feature "1/4" "自动清理总开关" \
+    ask_feature "1/3" "自动清理总开关" \
         "关闭后所有自动任务都不会执行，手动清理不受影响"
     SET_MASTER="$ASK_RESULT"
 
-    ask_feature "2/4" "定时清理" \
+    ask_feature "2/3" "定时清理" \
         "每天 00:00 自动执行一次黑名单与系统垃圾清理"
     SET_TIMED="$ASK_RESULT"
 
-    ask_feature "3/4" "APK 安装包清理" \
-        "仅清理配置下载目录内 2 层以内的 APK / XAPK / APKS / APKM，不触碰其他目录"
-    SET_APK="$ASK_RESULT"
-
-    ask_feature "4/4" "模块残留清理" \
+    ask_feature "3/3" "模块残留清理" \
         "仅清理本模块目录内明确的 .bak / .backup 备份"
     SET_MOD_RESIDUE="$ASK_RESULT"
 
@@ -153,7 +149,6 @@ on_install() {
     if [ "$CONFIG_WAS_PRESENT" = "false" ]; then
         set_conf "master_switch" "$SET_MASTER" "$TARGET_DIR/配置.conf"
         set_conf "timed_cleaning" "$SET_TIMED" "$TARGET_DIR/配置.conf"
-        set_conf "apk_cleaning" "$SET_APK" "$TARGET_DIR/配置.conf"
         set_conf "module_residue_cleaning" "$SET_MOD_RESIDUE" "$TARGET_DIR/配置.conf"
     fi
 
