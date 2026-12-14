@@ -882,7 +882,7 @@ static int is_manual_corpse_path(const char *path) {
     for (const char *p = pkg; *p; p++)
         if (!( (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
                (*p >= '0' && *p <= '9') || *p == '_' || *p == '.' )) return 0;
-    return find_app(pkg) == NULL;
+    return load_packages() >= 0 && find_app(pkg) == NULL;
 }
 
 static int is_manual_shared_file_path(const char *path) {
@@ -993,10 +993,6 @@ static uint64_t clear_dir_contents(const char *path, int *removed, int *failed) 
 }
 
 static int cmd_clean(int apply) {
-    if (load_packages() < 0) {
-        fprintf(stderr, "ERR cannot verify installed package list for safe cleanup\n");
-        return 2;
-    }
     char line[PATH_LEN * 2];
     printf("{\"ok\":true,\"dry_run\":%s,\"results\":[", apply ? "false" : "true");
     int first = 1;
