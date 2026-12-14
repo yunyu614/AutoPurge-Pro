@@ -217,6 +217,39 @@
   </section>
 
   <!-- ================= 规则 ================= -->
+  <section id="page-files" class="page">
+    <div class="hero">
+      <div class="hero-line"><h2>文件与空间</h2><button class="btn primary" id="btnScanFiles" onclick="scanFiles()">扫描内部存储</button></div>
+      <div class="note">只读分析共享存储，不会自动删除照片、视频、文档或未知文件。</div>
+    </div>
+    <div class="scan-hero">
+      <div class="scan-nums">
+        <div class="scan-num"><strong id="fileCount">—</strong><span>文件数量</span></div>
+        <div class="scan-num"><strong id="fileBytes">—</strong><span>占用空间</span></div>
+        <div class="scan-num"><strong id="fileTopCount">—</strong><span>大文件样本</span></div>
+      </div>
+      <div class="scan-hint" id="fileScanHint">尚未扫描</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>文件类型分布</h3><span class="sub">按扩展名分类</span></div>
+      <div id="fileTypes" class="app-list"><div class="empty">尚未扫描</div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>大文件排行</h3><span class="sub">只读 · 不提供误删快捷操作</span></div>
+      <div id="fileTopList" class="app-list"><div class="empty">尚未扫描</div></div>
+    </div>
+  </section>
+
+  <section id="page-mine" class="page">
+    <div class="hero"><h2>我的</h2><div class="note">低频管理功能统一收纳，主导航保持四个入口。</div></div>
+    <div class="panel">
+      <button class="row-item" onclick="switchPage('rules')"><div class="row-text"><h4>安全规则与清理名单</h4><p>黑名单、白名单、规则说明</p></div><span>›</span></button>
+      <button class="row-item" onclick="switchPage('settings')"><div class="row-text"><h4>自动维护与设置</h4><p>计划任务、主题和其他设置</p></div><span>›</span></button>
+      <button class="row-item" onclick="switchPage('logs')"><div class="row-text"><h4>清理历史与日志</h4><p>任务记录、运行日志和诊断信息</p></div><span>›</span></button>
+    </div>
+    <div class="panel"><h3>安全说明</h3><p class="note">媒体、文档和未知文件仅做空间分析。应用私有数据、系统核心目录和模块数据不属于普通垃圾清理范围。</p></div>
+  </section>
+
   <section id="page-rules" class="page">
     <details class="panel fold" open>
       <summary>
@@ -360,11 +393,11 @@
 
 </main>
 
-<nav class="tab-bar">
-  <button class="tab active" id="tab-overview" onclick="switchPage('overview')"><span class="tab-ico">◉</span><span>概览</span></button>
+<nav class="tab-bar" aria-label="主导航">
+  <button class="tab active" id="tab-overview" onclick="switchPage('overview')"><span class="tab-ico">⌂</span><span>首页</span></button>
   <button class="tab" id="tab-clean" onclick="switchPage('clean')"><span class="tab-ico">✦</span><span>清理</span></button>
-  <button class="tab" id="tab-rules" onclick="switchPage('rules')"><span class="tab-ico">◎</span><span>规则</span></button>
-  <button class="tab" id="tab-settings" onclick="switchPage('settings')"><span class="tab-ico">⚙</span><span>设置</span></button>
+  <button class="tab" id="tab-files" onclick="switchPage('files')"><span class="tab-ico">▣</span><span>文件</span></button>
+  <button class="tab" id="tab-mine" onclick="switchPage('mine')"><span class="tab-ico">☰</span><span>我的</span></button>
 </nav>
 
 <div id="toastBox" class="toast">操作成功</div>
