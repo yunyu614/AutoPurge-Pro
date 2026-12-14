@@ -293,6 +293,41 @@ jobs:
           print("bounded storage scan and symlink tests passed")
           PY
 
+      - name: Test bounded APK archive discovery and symlink safety
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          outside="$(mktemp -d)"
+          trap 'rm -rf "$root" "$outside"' EXIT
+          mkdir -p "$root/downloads/nested" "$root/Android/data/com.example/cache"
+          printf 'PK\\003\\004valid-apk' > "$root/downloads/app.apk"
+          printf 'PK\\003\\004valid-xapk' > "$root/downloads/nested/bundle.XAPK"
+          printf 'PK\\003\\004valid-apks' > "$root/downloads/nested/split.apks"
+          printf 'PK\\003\\004valid-apkm' > "$root/downloads/nested/modular.apkm"
+          printf 'not-an-archive' > "$root/downloads/readme.txt"
+          printf 'PK\\003\\004excluded' > "$root/Android/data/com.example/cache/hidden.apk"
+          printf 'PK\\003\\004outside' > "$outside/outside.apk"
+          ln -s "$outside" "$root/downloads/linked"
+          ln -s "$root" "$outside/root-link"
+          /tmp/autopurge_scan_check apk "$root" > /tmp/autopurge-apk.json
+          python3 - /tmp/autopurge-apk.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["ok"] is True, result
+          assert result["total"] == 4, result
+          assert result["truncated"] is False, result
+          assert result["scanned_entries"] >= 7, result
+          paths = [item["path"] for item in result["items"]]
+          assert all("/Android/data/" not in path and "/linked/" not in path for path in paths), paths
+          assert all(item["zip_header_valid"] for item in result["items"]), result
+          print("bounded APK discovery and symlink traversal tests passed")
+          PY
+          if /tmp/autopurge_scan_check apk "$outside/root-link" >/dev/null 2>&1; then
+            echo "symlink scan root should be rejected" >&2
+            exit 1
+          fi
+
       - name: Test recursive scan budget and partial-result metadata
         shell: bash
         run: |
