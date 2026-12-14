@@ -100,7 +100,7 @@ jobs:
           root="$(mktemp -d)"
           trap 'rm -rf "$root"' EXIT
           mkdir -p "$root/nested"
-          printf 'PK\\003\\004valid' > "$root/nested/good.APK"
+          printf 'PK\003\004valid' > "$root/nested/good.APK"
           printf 'not-a-zip' > "$root/broken.apkm"
           ln -s "$root" "$root/nested/loop"
           /tmp/autopurge_scan_check apk "$root" --limit 20 > "$root/result.json"
