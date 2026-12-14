@@ -1168,6 +1168,17 @@ scan_cmd() {
             case "$root" in /*) ;; *) root=/sdcard ;; esac
             "$eng" storage "$root"
             ;;
+        apk)
+            local root="${3:-/sdcard}" limit="${4:-500}"
+            case "$root" in
+                /sdcard|/data/media/0|/storage/emulated/0) ;;
+                *) echo '{"ok":false,"error":"unsupported_scan_root"}'; return 1 ;;
+            esac
+            case "$limit" in ''|*[!0-9]*) limit=500 ;; esac
+            [ "$limit" -ge 1 ] 2>/dev/null || limit=500
+            [ "$limit" -le 500 ] 2>/dev/null || limit=500
+            "$eng" apk "$root" --limit "$limit"
+            ;;
         dir)
             local target="${3:-}"
             [ -n "$target" ] || { echo '{"ok":false,"error":"missing_path"}'; return 1; }
