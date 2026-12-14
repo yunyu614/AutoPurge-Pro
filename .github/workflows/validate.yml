@@ -156,7 +156,8 @@ jobs:
           sh = Path("source/bin/autopurge_ctl.sh").read_text(encoding="utf-8")
           resolver = c[c.index("static int resolve_shared_scan_root"):c.index("static int cmd_duplicates")]
           storage = sh[sh.index("        storage)"):sh.index("        duplicates)")]
-          assert 'const char *physical = "/data/media/0"' in resolver
+          assert '"/data/media/0", "/storage/emulated/0"' in resolver
+          assert 'opendir(candidates[i])' in resolver
           assert 'root=/data/media/0' in storage
           assert '/sdcard|/storage/emulated/0|/data/media/0' in storage
           print("Android shared-storage scans use the physical media path")
