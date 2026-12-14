@@ -195,9 +195,14 @@ log_event() {
 }
 
 task_owner_alive() {
-    local pid="$1" marker="$2" cmd=""
+    local pid="$1" marker="$2" expected_start="${3:-}" cmd="" actual_start=""
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
+    if [ -n "$expected_start" ]; then
+        actual_start=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}')
+        [ -n "$actual_start" ] || return 0
+        [ "$actual_start" = "$expected_start" ] || return 1
+    fi
     [ -r "/proc/$pid/cmdline" ] || return 0
     cmd=$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
     case "$cmd" in *"$SCRIPT_PATH"*"$marker"*) return 0 ;; *) return 1 ;; esac
@@ -205,16 +210,19 @@ task_owner_alive() {
 
 reclaim_stale_task_lock() {
     # $1=锁目录 $2=进程命令行标记；用独立恢复锁串行化陈旧锁回收。
-    local lock="$1" marker="$2" recovery="${1}.recover" owner current stale_dir
+    local lock="$1" marker="$2" recovery="${1}.recover" owner current owner_start current_start stale_dir
     mkdir "$recovery" 2>/dev/null || return 1
     owner=$(cat "$lock/pid" 2>/dev/null | tr -d ' \r\n')
+    owner_start=$(cat "$lock/starttime" 2>/dev/null | tr -d ' \r\n')
+    case "$owner_start" in ''|*[!0-9]*) owner_start="" ;; esac
     case "$owner" in ''|*[!0-9]*) rmdir "$recovery" 2>/dev/null; return 1 ;; esac
-    if task_owner_alive "$owner" "$marker"; then
+    if task_owner_alive "$owner" "$marker" "$owner_start"; then
         rmdir "$recovery" 2>/dev/null
         return 1
     fi
     current=$(cat "$lock/pid" 2>/dev/null | tr -d ' \r\n')
-    if [ "$current" != "$owner" ]; then
+    current_start=$(cat "$lock/starttime" 2>/dev/null | tr -d ' \r\n')
+    if [ "$current" != "$owner" ] || { [ -n "$owner_start" ] && [ "$current_start" != "$owner_start" ]; }; then
         rmdir "$recovery" 2>/dev/null
         return 1
     fi
@@ -223,7 +231,7 @@ reclaim_stale_task_lock() {
         rmdir "$recovery" 2>/dev/null
         return 1
     fi
-    rm -f "$stale_dir/pid" 2>/dev/null
+    rm -f "$stale_dir/pid" "$stale_dir/starttime" 2>/dev/null
     rmdir "$stale_dir" 2>/dev/null
     rmdir "$recovery" 2>/dev/null
     return 0
@@ -1009,40 +1017,45 @@ start_cleanup() {
         echo '{"status":"error","message":"cannot record task lock owner"}'
         return 1
     }
+    sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}' > "$CLEAN_TASK_LOCK/starttime" 2>/dev/null || :
     echo '{"status":"started"}'
 }
 
 cleanup_worker() {
-    local mode="${2:-manual}" n=0 owner rc
+    local mode="${2:-manual}" n=0 owner owner_start worker_start rc
     while [ "$n" -lt 10 ]; do
         owner=$(cat "$CLEAN_TASK_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
-        [ "$owner" = "$$" ] && break
+        owner_start=$(cat "$CLEAN_TASK_LOCK/starttime" 2>/dev/null | tr -d ' \r\n')
+        worker_start=$(sed 's/^.*) //' "/proc/$/stat" 2>/dev/null | awk '{print $20}')
+        [ "$owner" = "$" ] && { [ -z "$owner_start" ] || [ "$owner_start" = "$worker_start" ]; } && break
         sleep 1
         n=$((n+1))
     done
-    [ "$owner" = "$$" ] || return 1
+    [ "$owner" = "$" ] || return 1
+    [ -z "$owner_start" ] || [ "$owner_start" = "$worker_start" ] || return 1
     init_env
     run_cleanup "$mode" > "$CLEAN_WORKER_LOG" 2>&1
     rc=$?
     echo "done:$rc" > "$CLEAN_STATE"
     [ "$(cat "$CLEAN_PID" 2>/dev/null | tr -d ' \r\n')" = "$$" ] && rm -f "$CLEAN_PID"
-    rm -f "$CLEAN_TASK_LOCK/pid" 2>/dev/null
+    rm -f "$CLEAN_TASK_LOCK/pid" "$CLEAN_TASK_LOCK/starttime" 2>/dev/null
     rmdir "$CLEAN_TASK_LOCK" 2>/dev/null
     return "$rc"
 }
 
 cleanup_status() {
     init_env
-    local state="idle" pid="" owner
+    local state="idle" pid="" owner owner_start
     [ -f "$CLEAN_STATE" ] && state=$(cat "$CLEAN_STATE" 2>/dev/null | tr -d ' \r\n')
     if [ "$state" = "running" ]; then
         [ -f "$CLEAN_PID" ] && pid=$(cat "$CLEAN_PID" 2>/dev/null | tr -d ' \r\n')
-        if ! task_owner_alive "$pid" "__cleanup_worker"; then
+        owner_start=$(cat "$CLEAN_TASK_LOCK/starttime" 2>/dev/null | tr -d ' \r\n')
+        if ! task_owner_alive "$pid" "__cleanup_worker" "$owner_start"; then
             state="done:1"
             echo "$state" > "$CLEAN_STATE"
             [ "$(cat "$CLEAN_PID" 2>/dev/null | tr -d ' \r\n')" = "$pid" ] && rm -f "$CLEAN_PID"
             owner=$(cat "$CLEAN_TASK_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
-            [ "$owner" = "$pid" ] && { rm -f "$CLEAN_TASK_LOCK/pid"; rmdir "$CLEAN_TASK_LOCK" 2>/dev/null; }
+            [ "$owner" = "$pid" ] && { rm -f "$CLEAN_TASK_LOCK/pid" "$CLEAN_TASK_LOCK/starttime"; rmdir "$CLEAN_TASK_LOCK" 2>/dev/null; }
         fi
     fi
     case "$state" in
