@@ -60,6 +60,7 @@ const STATE = {
   cacheTotal: 0,
   cacheShown: 0,
   cacheHasMore: false,
+  cacheTruncated: false,
   appTotal: 0,
   system: [],
   corpse: [],
@@ -371,7 +372,9 @@ async function resetCacheList() {
   STATE.cache = [];
   STATE.selected = new Set();
   STATE.cacheShown = 0;
+  STATE.cacheTruncated = false;
   const d = await scanCmd(`cache 0 ${PAGE_SIZE} 0`);
+  STATE.cacheTruncated = d.truncated === true;
   STATE.cacheTotal = Number(d.total_size || 0);
   STATE.cacheMatched = Number(d.matched || 0);
   const items = (d.items || []);
@@ -388,6 +391,7 @@ async function loadMoreCache() {
   btn.disabled = true;
   try {
     const d = await scanCmd(`cache 0 ${PAGE_SIZE} ${STATE.cacheShown}`);
+    STATE.cacheTruncated = STATE.cacheTruncated || d.truncated === true;
     const items = (d.items || []);
     STATE.cache.push(...items);
     STATE.cacheShown += items.length;
@@ -413,9 +417,9 @@ function renderCacheList() {
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
   const list = STATE.cache.filter((x) => !f || x.package.toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f));
 
-  document.getElementById("cacheCount").textContent = STATE.appTotal
-    ? `${STATE.cacheShown} / ${STATE.appTotal}`
-    : String(STATE.cacheShown);
+  document.getElementById("cacheCount").textContent = STATE.cacheTruncated
+    ? `部分扫描 · ${STATE.cacheShown} 项`
+    : (STATE.appTotal ? `${STATE.cacheShown} / ${STATE.appTotal}` : String(STATE.cacheShown));
   document.getElementById("sumCache").textContent = fmt(STATE.cacheTotal);
   document.getElementById("moreRow").hidden = !STATE.cacheHasMore;
 
@@ -567,7 +571,8 @@ async function loadAppSize() {
     const d = parseLoose(r.stdout);
     if (!d || !d.items) throw new Error("无数据");
     const total = Number(d.total_all || 0);
-    document.getElementById("appsizeState").textContent = `${d.apps || 0} 个 · ${fmt(total)}`;
+    document.getElementById("appsizeState").textContent =
+      (d.truncated === true ? "部分统计 · " : "") + `${d.apps || 0} 个 · ${fmt(total)}`;
     box.innerHTML = d.items.map((it) => {
       const ic = iconOf(it.package);
       return `
