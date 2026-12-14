@@ -407,6 +407,35 @@ jobs:
           print("recursive scan entry budget passed")
           PY
 
+      - name: Test daily schedule weekday validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("source/Configuration_File/自定义定时设置/Timing_Settings.sh").read_text(encoding="utf-8")
+          start = source.index("valid_weekday() {")
+          end = source.index("\\n}", start) + 2
+          function = source[start:end]
+          test = """#!/system/bin/sh
+          """ + function + """
+          valid_weekday "*" || exit 1
+          valid_weekday "1" || exit 1
+          valid_weekday "1-5" || exit 1
+          valid_weekday "1,3,5" || exit 1
+          valid_weekday "1-3,5-7" || exit 1
+          for invalid in 0 8 1-8 5-2 1,,3 1-2-3 "-1" "1-" "1/2"; do
+            if valid_weekday "$invalid"; then
+              echo "invalid weekday accepted: $invalid" >&2
+              exit 1
+            fi
+          done
+          echo "weekday validation tests passed"
+          """
+          Path("/tmp/autopurge-weekday-test.sh").write_text(test, encoding="utf-8")
+          PY
+          sh /tmp/autopurge-weekday-test.sh
+
       - name: Test upgrade preservation and uninstall safety
         shell: bash
         run: |
