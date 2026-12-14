@@ -1,289 +1,93 @@
-<!-- AutoPurge Pro README -->
-
 <div align="center">
-  <img src="assets/readme/autopurge-hero.svg" alt="AutoPurge Pro 项目品牌横幅" width="100%">
+  <img src="assets/readme/autopurge-hero.svg" alt="AutoPurge Pro" width="100%">
 
-  # 🧹 AutoPurge Pro
+  # AutoPurge Pro
 
-  ### 智能清理 · 空间分析 · 系统维护
+  **Android Root 清理模块 · 安全扫描 · 空间分析**
 
-  **装上就能用，不用为每个应用手写清理路径。**
-
-  面向 Android Root 用户的自动发现、安全清理与空间分析工具
-
-  <p>
-    <a href="https://github.com/yunyu614/AutoPurge-Pro/releases/latest"><img src="https://img.shields.io/github/v/release/yunyu614/AutoPurge-Pro?style=for-the-badge&logo=github&label=最新版本&color=6378e8" alt="Latest Release"></a>
-    <img src="https://img.shields.io/badge/Android-Root-3c9b87?style=for-the-badge&logo=android&logoColor=white" alt="Android Root">
-    <img src="https://img.shields.io/badge/KernelSU-优先适配-1686a8?style=for-the-badge" alt="KernelSU">
-    <img src="https://img.shields.io/badge/WebUI-可视化管理-8069cf?style=for-the-badge" alt="WebUI">
-  </p>
-
-  <p>
-    <a href="https://github.com/yunyu614/AutoPurge-Pro/releases/latest">⬇️ 下载最新版</a>
-    &nbsp;·&nbsp;
-    <a href="https://github.com/yunyu614/AutoPurge-Pro/releases">📦 历史版本</a>
-    &nbsp;·&nbsp;
-    <a href="https://github.com/yunyu614/AutoPurge-Pro/issues">💬 问题反馈</a>
-  </p>
+  <a href="https://github.com/yunyu614/AutoPurge-Pro/releases/latest">下载模块 ZIP</a> ·
+  <a href="https://github.com/yunyu614/AutoPurge-Pro/releases">历史版本</a> ·
+  <a href="https://github.com/yunyu614/AutoPurge-Pro/issues">问题反馈</a>
 </div>
 
 ---
 
-## 📌 这是什么
+## 项目定位
 
-AutoPurge Pro 是一个 KernelSU / APatch / Magisk 模块，装上之后它会自己读系统包清单，把设备上装了哪些应用、各自占了多少空间、哪些是能安全清理的缓存全部列出来，你勾选要清的，它再动手。
+**AutoPurge Pro 是一个安装在 KernelSU 等 Root 模块管理器中的模块，不是独立 Android APK 应用。**
 
-不需要你为每个应用手工添加清理路径，也不需要你自己去翻 `/data/data` 下面几十个目录找缓存。
+项目通过模块 ZIP 安装。Shell 后台、C 原生扫描引擎和 WebUI 都包含在模块内部，由 Root 模块管理器提供运行环境与权限。项目不需要单独安装配套 APK，也不包含 Android Studio / Gradle APK 应用工程。
 
-**它只做清理这一件事**，原先的文件整理/归档功能在 v4.5.1 已经整条移除了。
+## 四个主入口
 
----
+- **首页**：设备与模块状态、清理概览、服务状态。
+- **清理**：应用缓存、系统垃圾、卸载残留候选。
+- **文件**：共享存储空间分析、文件类型统计、大文件排行，以及安装包文件的只读发现。
+- **我的**：规则、定时任务、日志、外观与模块信息。
 
-## ✨ 核心能力
+文件页里的“APK 扫描”仅指扫描手机存储中已有的 .apk、.xapk、.apks、.apkm 文件。它不是 AutoPurge Pro 应用安装包，也不会安装或删除这些文件；当前只做扩展名发现和 ZIP 文件头检查，不解析包名、版本或签名。
 
-### 独立扫描引擎
+## 核心能力
 
-模块内置一个用 C 写的静态可执行文件 `engine/autopurge_scan`，698KB，不依赖 NDK、不依赖任何运行时库，直接跑在设备上。
+### 应用缓存扫描
+- 解析 Android 系统包清单，自动发现已安装应用。
+- 根据 UID 与 dataDir 推导 CE、DE 和外部缓存目录。
+- 支持多 Android 用户，不依赖逐个手工添加应用路径。
+- 只将精确的 cache 目录列为应用缓存清理候选；不把应用数据根目录当作清理目标。
 
-```
-apps        应用清单（读 /data/system/packages.list）
-cache       各应用缓存占用，含分页
-system      系统垃圾（按品牌规则表）
-corpse      卸载残留
-appsize     各应用真实总占用（私有数据 + Android/data + obb）
-storage     大文件排行与类型统计
-brand       设备品牌识别
-clean       清理执行器
-```
+### 系统垃圾扫描
+- 根据设备品牌加载对应规则。
+- 候选项显示风险级别与是否允许清理。
+- 只有通过路径白名单和风险级别检查的精确规则才可进入清理流程；其他项目仅扫描展示。
 
-应用清单直接解析系统包文件，不走 `pm list packages`——部分 ROM 会把那条命令拦掉，包文件更可靠。品牌识别读 build.prop，文件里没有就回退 `getprop`。
+### 卸载残留与空间分析
+- 识别卸载后遗留的目录，作为候选展示。
+- 应用数据占用、共享存储文件类型和大文件分析以只读为主。
+- 对无法可靠判定归属或用途的内容，不提供自动删除入口。
 
-### 四类扫描
+### 原生安全清理引擎
+- C 语言实现，Android ARM64 静态编译。
+- 使用目录文件描述符相对操作，拒绝跟随符号链接。
+- 应用私有目录仅允许精确缓存路径；files、数据库、偏好设置和媒体目录不属于普通缓存。
+- 清理扫描与执行分离，执行端再次校验路径。
+- 路径通过标准输入传递，不直接拼接进 Shell 命令。
 
-| 扫描 | 内容 | 处理方式 |
-|---|---|---|
-| 应用缓存 | `cache` 目录，按占用降序 | 勾选后清理 |
-| 系统垃圾 | ANR、tombstone、日志、临时文件 | 按规则表，L2 可清 |
-| 卸载残留 | 已卸载应用的 `Android/data` 目录 | 手动确认，默认不勾 |
-| 应用占用 | 应用私有数据、外部存储、obb | 只读展示，不清理 |
-
-系统垃圾规则按品牌分段存放，引擎只加载通用段和本机品牌段：
-
-```
-[common]    /data/anr、/data/tombstones、/data/system/dropbox …
-[xiaomi]    /data/miui/logs、/data/xiaomi/logs、MIUI/debug_log …
-[huawei]    /data/log/hwlog、/data/vendor/hwlog …
-[oppo]      /data/oplus/log、/data/vendor/oplus/log …
-[vivo]      /data/vivo/log、/data/vivo/debug …
-[samsung]   /data/log/dumpstate、/data/log/*_log …
-```
-
-加新品牌只是往表里加一段，不改代码。
-
-### 安全清理执行器
-
-扫描和删除彻底分离。扫描只产生候选，执行器拿到路径后要过六道检查：
-
-```
-1  必须是绝对路径
-2  不能含 .. 或引号、反引号、管道符
-3  必须落在允许清理的根目录内
-4  逐级检查不能有符号链接
-5  不能命中保护名单
-6  必须是目录或普通文件
-```
-
-默认 dry-run，加 `--apply` 才真删。删目录时清空内容但保留目录本身，免得应用下次启动因为缓存目录不存在而重建失败。
-
-**永久拒绝的路径**：`/data/system`、`/data/misc`、`/data/adb`、`/data/app`、`/data/dalvik-cache`、微信 `MicroMsg`、应用 `files`/`databases`/`shared_prefs`/`app_webview`、用户媒体目录。
-
-**`Android/data` 下只放行 `cache` 和 `code_cache`**。游戏预下载、资源包、`files` 目录一律拒绝——那些删了要重下几十 GB。
-
-### 白名单
-
-白名单真正参与判定，不是摆设：
-
-```
-/data/media/0/DCIM/           路径前缀匹配
-/data/data/com.tencent.mm/MicroMsg/
-com.tencent.mm                包名匹配，整个应用不参与扫描与清理
-```
-
-路径和包名混写，以 `/` 开头的按路径前缀，其余按包名。
-
----
-
-## 🖥️ 界面
-
-四个入口，深浅色和五种主题色可切换。
-
-**概览** — 守护状态、累计统计、存储占用条、自动清理总开关（常驻），各项子任务收在折叠里。
-
-**清理** — 扫描按钮，三块结果：应用缓存（分页、搜索、全选、勾选清理）、系统垃圾、卸载残留（默认不勾）。另有应用占用排行，只读展示空间去向。
-
-**规则** — 黑名单 / 白名单 / MT 名单三个标签，可视化增删改，保存直接写配置文件。
-
-**设置** — 外观（主题、配色、语言）、定时计划、维护（重置统计、清空日志）、说明（列出所有会被拒绝的路径）。
-
-所有清理操作都在后台执行，点完立刻返回，不会把界面卡住。
-
----
-
-## 🛡️ 稳定性与安全
-
-- 扫描不跟随符号链接，`/data/user/0` 与 `/data/data` 不会被重复统计
-- 清理执行整套操作持任务锁，避免定时任务与手动清理并发
-- 统计用 `df` 可用空间差值，不做任何估算
-- 配置写入用临时文件 + 原子替换，断电不会留下半截文件
-- 日志超过 1 MiB 轮转，保留一份备份
-
-## 📱 运行环境
-
-| 项目 | 要求 |
-|---|---|
-| 系统 | Android 8.0 及以上 |
-| Root | KernelSU / APatch / Magisk |
-| 架构 | arm64-v8a |
-| 界面 | 模块管理器的 WebUI |
-
-已在 HyperOS / Android 17（Redmi）实机验证，规则表覆盖小米、华为/荣耀、OPPO/realme/一加、vivo/iQOO、三星。
-
----
-
-## 📥 安装
-
-1. 下载 `AutoPurge_Pro_v4.5.1.zip`
-2. 在 KernelSU / APatch / Magisk 里选择「从本地安装」
-3. 安装向导会问是否立即启用自动清理，按需选择
-4. 重启，或者打开模块 WebUI 点「应用并启动服务」
-
-升级时用户配置不会被覆盖，旧版配置会自动补上新增字段。
-
----
-
-## 🆕 更新记录
-
-### v4.5.1 · 独立扫描引擎与界面重构
-
-**新增**
-
-- 独立扫描引擎 `engine/autopurge_scan`：纯 C、静态链接 698KB、无运行时依赖，本机交叉编译直出 Android 可执行文件
-- 六道校验的清理执行器，扫描与删除彻底分离，默认 dry-run
-- 应用真实占用统计（私有数据 + Android/data + obb），看清空间到底被谁占了
-- 品牌识别与分段规则表：小米 / 华为 / OPPO / vivo / 三星
-- 白名单真正生效：路径前缀与包名双匹配，命中即拒绝
-- 应用缓存分页加载，支持搜索与批量勾选
-
-**变更**
-
-- WebUI 完全重写，四入口：概览 / 清理 / 规则 / 设置
-- 清理操作改为后台任务，点完立即返回，不再卡界面
-- 自动清理总开关外置到首页，子任务折叠收纳
-- 底栏字号与对比度提升
-- 安装后默认功能全开
-
-**移除**
-
-- 文件整理 / 归档功能整条链路（Shell 函数、WebUI 入口、路径配置、归档日志分类）
-- `FilePaths.conf` 精简为仅保留 APK 清理所需的两个键
-- 微信 `MicroMsg` 下会误删聊天数据的历史黑名单规则
-
-**安全修正**
-
-- 白名单此前只在界面显示条数，清理链路从未读取，已修复
-- `Android/data` 下任何非 `cache` 路径一律拒绝删除
-- 卸载残留默认不勾选，超过 512MB 的目录标红提示"可能是预下载"
-
-### v4.4.4 · 之前版本
-
-详见 [历史发布记录](https://github.com/yunyu614/AutoPurge-Pro/releases)。
-
----
-
-## 📁 源码结构
+## 技术结构
 
 ```
 source/
-  engine/           独立扫描引擎（C 源码 + 规则表）
-  bin/              控制脚本与既有守护程序
-  webroot/          WebUI（index.html / app.js / style.css）
-  Configuration_File/  默认配置与规则模板
-  Main.sh / service.sh / action.sh / install.sh / uninstall.sh
+  engine/       C 扫描与清理引擎、品牌规则
+  bin/          Shell 控制脚本与后台调度
+  webroot/      模块 WebUI
+  META-INF/     模块安装入口
+  module.prop   Root 模块元数据
+  install.sh    安装逻辑
+  service.sh    启动服务
+  uninstall.sh  卸载清理
 ```
 
-引擎可以用本机 gcc 直接重新编译：
+CI 从 source/engine/autopurge_scan.c 使用 Android NDK 构建 ARM64 扫描器，再将 source/ 打包为可安装模块 ZIP。**正式交付物是模块 ZIP，不是 APK。**
 
-```bash
-cd source/engine && ./build.sh
-```
+## 兼容性与验证边界
 
----
+- Android 8.0+，ARM64。
+- 目标运行形态：KernelSU 模块；代码中保留兼容其他 Root 模块管理器的桥接处理，但不同管理器仍需实机验证。
+- GitHub Actions 覆盖 Shell 语法、C 主机编译、清理边界、符号链接保护、APK 文件头识别、WebUI JavaScript 语法，以及 Android NDK ARM64 构建和模块 ZIP 打包。
+- CI 通过不等于真机验收通过。不同 ROM、Android 版本、SELinux 策略和模块管理器的 WebUI 桥接行为仍需设备验证。
 
-## ⬇️ 下载中心
+## 安装
 
-<div align="center">
-  <a href="https://github.com/yunyu614/AutoPurge-Pro/releases/latest">
-    <img src="https://img.shields.io/badge/⬇%20DOWNLOAD-获取%20AutoPurge%20Pro%20最新版-5478e8?style=for-the-badge&logo=github&logoColor=white" alt="Download AutoPurge Pro">
-  </a>
+1. 从 GitHub Releases 下载模块 ZIP。
+2. 打开 KernelSU 管理器的模块安装入口，选择本地 ZIP。
+3. 按管理器提示完成安装并重启/重新加载模块。
+4. 从模块管理器打开 AutoPurge Pro WebUI，检查 Root 桥接和服务状态。
 
-  <p>
-    <a href="https://github.com/yunyu614/AutoPurge-Pro/releases/latest">🚀 最新版本</a>
-    &nbsp;·&nbsp;
-    <a href="https://github.com/yunyu614/AutoPurge-Pro/releases">📦 全部历史版本</a>
-    &nbsp;·&nbsp;
-    <a href="https://github.com/yunyu614/AutoPurge-Pro/issues">📝 提交问题与反馈</a>
-  </p>
-</div>
+升级前建议备份模块配置与规则。不要将源码仓库里的历史 ZIP 当作当前构建产物；优先使用最新 Release 或对应 CI 的模块 ZIP artifact。
 
----
+## 安全提示
 
-## 💬 问题反馈
+Root 清理具有破坏性。扫描结果不代表所有候选都适合删除；尤其是系统日志、卸载残留和应用外部目录，必须结合实际用途判断。当前未在所有目标设备完成实机验证，请先备份重要数据，并从小范围、低风险候选开始验证。
 
-遇到安装失败、WebUI 显示异常、扫描结果异常或清理失败，欢迎通过 [GitHub Issues](https://github.com/yunyu614/AutoPurge-Pro/issues) 反馈。
+## 开发状态
 
-为了更快定位，建议附上：
-
-- 设备型号与 Android 版本
-- Root 管理器名称及版本
-- 模块版本
-- 出现问题的页面与操作步骤
-- 相关日志（请先移除个人信息）
-
-请勿上传账号密码、个人文件内容或其他敏感信息。
-
----
-
-## ⚠️ 使用须知
-
-- 本模块需要 Root 权限，会对应用缓存与系统临时目录执行删除操作。
-- 执行清理前请确认勾选的项目，卸载残留默认不勾选。
-- 修改名单与定时任务前，建议先了解其作用范围。
-- 不同设备、系统版本与第三方模块环境可能导致行为差异。
-
-**请在理解功能范围后使用。** 因配置、设备环境、第三方模块或误操作造成的数据损失，请自行承担相应风险。
-
----
-
-## 📄 版权声明
-
-**AutoPurge Pro**
-
-版权所有 © 2026 **liancan**
-
-未经作者书面许可，不得擅自复制、修改、分发、反编译、逆向工程或将项目用于其他商业用途。
-
-完整版权及使用限制请参阅项目中的 `COPYRIGHT.txt`。
-
----
-
-<div align="center">
-
-### 🧹 AutoPurge Pro
-
-**Scan · Clean · Verify**
-
-<sub>扫描、清理、验证，每一步都看得见。</sub>
-
-<sub>Designed by liancan · 2026</sub>
-
-</div>
+当前 v5 重构重点是清理路径安全、真实多用户缓存发现、四入口 WebUI 和可重复构建的 ARM64 模块包。APK 文件扫描目前是只读识别，不是 APK 应用开发或安装功能。重复文件哈希、完整文件管理、回收站和统一任务管理仍属于后续工作。
