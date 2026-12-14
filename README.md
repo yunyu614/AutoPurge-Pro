@@ -76,7 +76,7 @@ GitHub Actions 覆盖 Shell / JavaScript 语法、C 主机编译、Android NDK A
 
 ## KernelSU 官方模块目录
 
-项目按 KernelSU Modules 的 `module.yaml` 与不可变 Release 规范准备发布流程。首次收录仍需仓库管理员在 [KernelSU Developer Portal](https://developers.kernelsu.org) 安装 KernelSU Modules App、启用 GitHub Release 不可变性并提交仓库审核。首次收录通过后，后续符合规范的新 Release 会自动同步到官方模块目录。
+项目按 KernelSU Modules 的 `module.yaml` 与不可变 Release 规范准备发布流程。首次收录仍需仓库管理员在 [KernelSU Developer Portal](https://developers.kernelsu.org) 安装 KernelSU Modules App、启用 GitHub Release 不可变性并提交仓库审核。首次收录通过后，后续符合规范的新 Release 会自动同步到官方模块目录。具体步骤见 [KernelSU 官方目录与自动更新指南](docs/KERNELSU_MODULES.md)。
 
 ## 免责声明
 
