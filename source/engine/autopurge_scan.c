@@ -1103,7 +1103,7 @@ static int cmd_clean(int apply) {
 /* ---------- 存储分析 ---------- */
 
 typedef struct { char path[PATH_LEN]; uint64_t size; } BigFile;
-#define TOPN 20
+#define TOPN 50
 static BigFile g_top[TOPN];
 static int g_top_count = 0;
 
