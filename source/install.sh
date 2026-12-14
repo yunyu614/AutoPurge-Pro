@@ -124,7 +124,7 @@ on_install() {
     SET_TIMED="$ASK_RESULT"
 
     ask_feature "3/4" "APK 安装包清理" \
-        "仅清理配置的下载目录内的 .apk 安装包，不触碰其他目录"
+        "仅清理配置下载目录内 2 层以内的 APK / XAPK / APKS / APKM，不触碰其他目录"
     SET_APK="$ASK_RESULT"
 
     ask_feature "4/4" "模块残留清理" \
