@@ -432,6 +432,10 @@ jobs:
           assert 'START_FILE="$MODDIR/cron.starttime"' in timing
           assert 'proc_start_time "$CROND_PID"' in timing
           assert '[ "$actual_start" = "$expected_start" ]' in timing, "crond PID must be checked against process start identity"
+          assert 'getv Set_weekday1 "$CONFIG_FILE"' in timing
+          assert 'getv Set_weekday2 "$CONFIG_FILE"' in timing
+          assert ' "$WEEKDAY1" "$MODDIR"' in timing and ' "$WEEKDAY2" "$MODDIR"' in timing
+          assert 'valid_weekday "$WEEKDAY1"' in timing and 'valid_weekday "$WEEKDAY2"' in timing
           assert 'rm -f "$base/cron.starttime" "$base/cron.starttime.tmp"' in uninstall
           assert ctl.count('owner.tmp.$') >= 3, "lock owner temp files must be unique per process"
           assert 'owner.tmp.$"' not in ctl, "lock owner temp filename must not use a literal dollar"
