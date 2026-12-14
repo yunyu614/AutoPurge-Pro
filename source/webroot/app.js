@@ -469,6 +469,7 @@ async function resetCacheList() {
   STATE.cacheTruncated = d.truncated === true;
   STATE.cacheTotal = Number(d.total_size || 0);
   STATE.cacheMatched = Number(d.matched || 0);
+  STATE.appTotal = Number(d.scanned_apps || 0);
   STATE.cacheAll = Array.isArray(d.items) ? d.items : [];
   STATE.cache = STATE.cacheAll.slice(0, PAGE_SIZE);
   STATE.cacheShown = STATE.cache.length;
@@ -482,8 +483,11 @@ async function loadMoreCache() {
   btn.disabled = true;
   try {
     const next = STATE.cacheAll.slice(STATE.cacheShown, STATE.cacheShown + PAGE_SIZE);
-    if (!next.length) { STATE.cacheHasMore = false; toast("没有更多了"); }
-    else {
+    if (!next.length) {
+      STATE.cacheHasMore = false;
+      renderCacheList();
+      toast("没有更多了");
+    } else {
       STATE.cache.push(...next);
       STATE.cacheShown += next.length;
       STATE.cacheHasMore = STATE.cacheShown < STATE.cacheAll.length;
@@ -509,7 +513,7 @@ function renderCacheList() {
 
   document.getElementById("cacheCount").textContent = STATE.cacheTruncated
     ? `部分扫描 · ${STATE.cacheShown} 项`
-    : (STATE.appTotal ? `${STATE.cacheShown} / ${STATE.appTotal}` : String(STATE.cacheShown));
+    : (Number.isFinite(STATE.cacheMatched) && STATE.cacheMatched ? `${STATE.cacheShown} / ${STATE.cacheMatched}` : String(STATE.cacheShown));
   document.getElementById("sumCache").textContent = fmt(STATE.cacheTotal);
   document.getElementById("moreRow").hidden = !STATE.cacheHasMore;
 
