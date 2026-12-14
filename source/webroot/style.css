@@ -296,6 +296,8 @@ body {
   min-height: 52px;
 }
 .app-row.picked { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
+.app-row.muted-row { opacity: .68; }
+.app-extra small { font-size: 10px; color: var(--text-2); white-space: nowrap; }
 
 .app-check {
   flex: 0 0 auto;
