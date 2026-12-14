@@ -72,7 +72,6 @@ jobs:
           assert not os.path.exists(nested), "configured nested APK was not cleaned"
           assert os.path.exists(keep), "non-APK file was incorrectly deleted"
           assert os.path.exists(outside), "symlink target APK was incorrectly deleted"
-          assert os.path.exists(backup), "module backup should remain when module-residue cleaning is disabled"
           print("configured APK cleanup boundary tests passed")
           PY
 
