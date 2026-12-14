@@ -1099,6 +1099,12 @@ cleanup_status() {
 
 reset_stats() {
     init_env
+    if ! acquire_clean_lock; then
+        echo '{"status":"error","message":"cleanup_running"}'
+        return 1
+    fi
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
     local counter_tmp="$COUNTER_FILE.tmp.$$" stats_tmp="$STATS_JSON.tmp.$$"
     printf "目录=0\n文件=0\n" > "$counter_tmp" || {
         rm -f "$counter_tmp"
@@ -1138,6 +1144,24 @@ EOF_RST
     }
     sync_module_prop
     echo '{"status":"ok"}'
+    release_clean_lock
+    trap - EXIT HUP INT TERM
+}
+
+clear_logs_cmd() {
+    init_env
+    if ! acquire_clean_lock; then
+        echo '{"status":"error","message":"cleanup_running"}'
+        return 1
+    fi
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
+    : > "$CLEAR_LOG"
+    : > "$HISTORY_LOG"
+    rm -f "$CLEAR_LOG.1" "$HISTORY_LOG.1"
+    echo '{"status":"ok"}'
+    release_clean_lock
+    trap - EXIT HUP INT TERM
 }
 
 # ---------------------------------------------------------------- 命令分发
@@ -1288,11 +1312,7 @@ case "$1" in
         reset_stats
         ;;
     clear_logs)
-        init_env
-        : > "$CLEAR_LOG"
-        : > "$HISTORY_LOG"
-        rm -f "$CLEAR_LOG.1" "$HISTORY_LOG.1"
-        echo '{"status":"ok"}'
+        clear_logs_cmd
         ;;
     *)
         echo "Usage: $0 {status|scan <apps|cache|system|corpse|brand|dir|storage>|clean_scan [dry|apply]|clean [auto|manual|mt]|start_clean [mode]|clean_status|set_config|preview_cleanup|apply|version|reset_stats|clear_logs}"
