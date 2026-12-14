@@ -646,7 +646,10 @@ async function cleanCorpse() {
         const res = await waitCleanerResult(job.out);
         if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
         else if (res && res.ok === true) {
-          toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
+          const deleted = Number(res.deleted || 0);
+          const failed = Number(res.failed || 0);
+          const rejected = Number(res.rejected || 0);
+          toast(`${failed || rejected ? "部分完成" : "清理完成"}：已处理 ${deleted} 项 · 失败 ${failed} · 安全拦截 ${rejected} · 释放 ${fmt(res.freed_size || 0)}`);
           const c = await scanCmd("corpse");
           STATE.corpse = (c && c.candidates) || [];
           STATE.corpseTruncated = c && c.truncated === true;
