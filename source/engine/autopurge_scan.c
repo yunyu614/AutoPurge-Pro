@@ -1261,9 +1261,10 @@ static int cmd_apk(const char *root, int limit) {
     walk_apk(root, 0, limit);
     printf("{\"ok\":true,\"root\":");
     json_str(root);
-    printf(",\"total\":%ld,\"scanned_entries\":%ld,\"truncated\":%s,\"errors\":%ld,\"items\":[",
+    printf(",\"total\":%ld,\"scanned_entries\":%ld,\"truncated\":%s,\"scan_truncated\":%s,\"errors\":%ld,\"items\":[",
         g_apk_total, g_apk_scanned_entries,
-        (g_apk_truncated || g_apk_total > g_apk_count) ? "true" : "false", g_apk_errors);
+        (g_apk_truncated || g_apk_total > g_apk_count) ? "true" : "false",
+        g_apk_truncated ? "true" : "false", g_apk_errors);
     for (int i = 0; i < g_apk_count; i++) {
         if (i) putchar(',');
         printf("{\"path\":");
