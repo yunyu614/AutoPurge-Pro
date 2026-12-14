@@ -372,7 +372,7 @@ async function scanFiles() {
       const selectable = isSelectableStorageFile(path);
       return '<div class="row-item file-pick-row">' +
         (selectable ? '<label class="app-check"><input type="checkbox" onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
-          '<span class="file-lock" title="仅允许从 Download 目录手动删除">🔒</span>') +
+          '<span class="file-lock" title="该位置受保护，仅供查看">🔒</span>') +
         '<div class="row-text"><h4>' + esc(String(x.path).split("/").pop()) +
         '</h4><p>' + esc(x.path) + (selectable ? '' : ' · 只读保护') +
         '</p></div><strong>' + fmt(x.size || 0) + '</strong></div>';
@@ -391,7 +391,7 @@ async function scanFiles() {
 }
 
 
-/* 共享存储大文件：仅允许用户明确选择 Download 目录中的普通文件。 */
+/* 共享存储大文件：只允许明确勾选未受保护目录中的普通文件。 */
 function toggleFilePick(index, on) {
   const item = (STATE.fileTopItems || [])[index];
   if (!item || !isSelectableStorageFile(item.path)) return;
@@ -402,8 +402,8 @@ function toggleFilePick(index, on) {
 
 async function deleteSelectedFiles() {
   const paths = [...STATE.filePicked];
-  if (!paths.length) { toast("请先勾选 Download 目录中的文件"); return; }
-  if (!confirm(`永久删除已选中的 ${paths.length} 个下载文件？此操作不可撤销。`)) return;
+  if (!paths.length) { toast("请先勾选允许手动删除的文件"); return; }
+  if (!confirm(`永久删除已选中的 ${paths.length} 个文件？此操作不可撤销。`)) return;
   const btn = document.getElementById("btnDeleteFiles");
   if (btn) btn.disabled = true;
   try {
