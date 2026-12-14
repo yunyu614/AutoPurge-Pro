@@ -386,7 +386,7 @@ async function scanFiles() {
       const path = String(x.path || "");
       const selectable = isSelectableStorageFile(path);
       return '<div class="row-item file-pick-row">' +
-        (selectable ? '<label class="app-check"><input type="checkbox" onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
+        (selectable ? '<label class="app-check"><input type="checkbox" ' + (STATE.fileScanIncomplete ? "disabled" : "") + ' onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
           '<span class="file-lock" title="该位置受保护，仅供查看">🔒</span>') +
         '<div class="row-text"><h4>' + esc(String(x.path).split("/").pop()) +
         '</h4><p>' + esc(x.path) + (selectable ? '' : ' · 只读保护') +
