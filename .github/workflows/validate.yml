@@ -415,7 +415,7 @@ jobs:
           from pathlib import Path
           source = Path("source/Configuration_File/自定义定时设置/Timing_Settings.sh").read_text(encoding="utf-8")
           start = source.index("valid_weekday() {")
-          end = source.index("\\n}", start) + 2
+          end = source.index("\n}", start) + 2
           function = source[start:end]
           test = """#!/system/bin/sh
           """ + function + """
