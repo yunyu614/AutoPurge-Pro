@@ -157,8 +157,8 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           error = Path("/tmp/autopurge-storage-error.txt").read_bytes()
-          assert error.endswith(b"\\n"), error
-          assert not error.endswith(b"\\\\n\\n"), error
+          assert error.endswith(b"\n"), error
+          assert b"\\n\n" not in error, error
           print("scanner error output newline formatting passed")
           PY
 
