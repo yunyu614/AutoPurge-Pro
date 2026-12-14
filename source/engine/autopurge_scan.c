@@ -248,6 +248,7 @@ static int is_running(const char *pkg) {
 /* 白名单函数定义在文件后半部分，这里前向声明供 cache 收集阶段使用 */
 static int whitelist_pkg_match(const char *pkg);
 static int whitelist_path_match(const char *path);
+static int resolve_user_media_root(int user_id, char *resolved, size_t cap);
 
 /* 缓存条目：先收集再排序，保证列表按占用降序，与 UI 的"按大小排序"一致 */
 typedef struct {
@@ -278,18 +279,29 @@ static int cmd_cache(long min_bytes, int skip_running, int limit, int offset) {
         if (skip_running && is_running(a->pkg)) continue;
         if (whitelist_pkg_match(a->pkg)) continue;
 
-        char p1[PATH_LEN], p2[PATH_LEN], p3[PATH_LEN];
+        char p1[PATH_LEN], p2[PATH_LEN], p3[PATH_LEN], media_root[PATH_LEN];
         int android_user = a->uid >= 100000 ? a->uid / 100000 : 0;
         /* packages.list 的 dataDir 是该应用当前用户的 CE 私有目录；
          * DE 与共享存储目录按 UID 中的 Android userId 派生。
+         * 外部缓存复用物理 media 根解析，避免 HyperOS 的 FUSE 别名 EACCES。
          */
-        snprintf(p1, sizeof(p1), "%.470s/cache", a->data_dir);
-        snprintf(p2, sizeof(p2), "/data/user_de/%d/%.120s/cache", android_user, a->pkg);
-        snprintf(p3, sizeof(p3), "/storage/emulated/%d/Android/data/%.120s/cache", android_user, a->pkg);
+        int p1_len = snprintf(p1, sizeof(p1), "%.470s/cache", a->data_dir);
+        int p2_len = snprintf(p2, sizeof(p2), "/data/user_de/%d/%.120s/cache", android_user, a->pkg);
+        int p3_len = -1;
+        int media_status = resolve_user_media_root(android_user, media_root, sizeof(media_root));
+        if (media_status == 0)
+            p3_len = snprintf(p3, sizeof(p3), "%.300s/Android/data/%.120s/cache", media_root, a->pkg);
+        if (p1_len < 0 || (size_t)p1_len >= sizeof(p1) ||
+            p2_len < 0 || (size_t)p2_len >= sizeof(p2) ||
+            (media_status == 0 && (p3_len < 0 || (size_t)p3_len >= sizeof(p3)))) {
+            g_err_count++;
+            continue;
+        }
+        if (media_status == -1) g_err_count++; /* 首次探测失败；缓存的后续失败不重复计数 */
 
         uint64_t s1 = is_dir(p1) ? dir_size(p1, 0) : 0;
         uint64_t s2 = is_dir(p2) ? dir_size(p2, 0) : 0;
-        uint64_t s3 = is_dir(p3) ? dir_size(p3, 0) : 0;
+        uint64_t s3 = media_status == 0 && is_dir(p3) ? dir_size(p3, 0) : 0;
         uint64_t sum = s1 + s2 + s3;
         if (sum == 0 || (long)sum < min_bytes) continue;
 
