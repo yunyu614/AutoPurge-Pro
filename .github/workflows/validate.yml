@@ -146,6 +146,22 @@ jobs:
       - name: Compile native scanner on host for source validation
         run: cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
 
+      - name: Verify Android shared storage bypasses FUSE aliases
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
+          sh = Path("source/bin/autopurge_ctl.sh").read_text(encoding="utf-8")
+          resolver = c[c.index("static int resolve_shared_scan_root"):c.index("static int cmd_duplicates")]
+          storage = sh[sh.index("        storage)"):sh.index("        duplicates)")]
+          assert 'const char *physical = "/data/media/0"' in resolver
+          assert 'root=/data/media/0' in storage
+          assert '/sdcard|/storage/emulated/0|/data/media/0' in storage
+          print("Android shared-storage scans use the physical media path")
+          PY
+
       - name: Test read-only APK archive discovery
         shell: bash
         run: |
