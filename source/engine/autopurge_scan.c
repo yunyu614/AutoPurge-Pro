@@ -1656,6 +1656,26 @@ static int cmp_appsize(const void *a, const void *b) {
     return strcmp(x->pkg, y->pkg);
 }
 
+static int resolve_user_media_root(int user_id, char *resolved, size_t cap) {
+    if (user_id < 0 || !resolved || cap == 0) return -1;
+    if (user_id == 0) return resolve_shared_scan_root("/sdcard", resolved, cap);
+    char physical[PATH_LEN], fuse[PATH_LEN];
+    int a = snprintf(physical, sizeof(physical), "/data/media/%d", user_id);
+    int b = snprintf(fuse, sizeof(fuse), "/storage/emulated/%d", user_id);
+    if (a < 0 || (size_t)a >= sizeof(physical) || b < 0 || (size_t)b >= sizeof(fuse)) return -1;
+    const char *candidates[] = {physical, fuse};
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        DIR *probe = opendir(candidates[i]);
+        if (!probe) continue;
+        closedir(probe);
+        size_t len = strlen(candidates[i]);
+        if (len + 1 > cap) return -1;
+        memcpy(resolved, candidates[i], len + 1);
+        return 0;
+    }
+    return -1;
+}
+
 static int cmd_appsize(int limit) {
     tree_budget_reset();
     g_err_count = 0;
@@ -1666,14 +1686,29 @@ static int cmd_appsize(int limit) {
 
     for (int i = 0; i < g_app_count; i++) {
         App *a = &g_apps[i];
-        char p1[PATH_LEN], p2[PATH_LEN], p3[PATH_LEN];
-        snprintf(p1, sizeof(p1), "/data/data/%.120s", a->pkg);
-        snprintf(p2, sizeof(p2), "/sdcard/Android/data/%.120s", a->pkg);
-        snprintf(p3, sizeof(p3), "/sdcard/Android/obb/%.120s", a->pkg);
-
-        uint64_t d = is_dir(p1) ? dir_size(p1, 0) : 0;
-        uint64_t e = is_dir(p2) ? dir_size(p2, 0) : 0;
-        uint64_t o = is_dir(p3) ? dir_size(p3, 0) : 0;
+        char p2[PATH_LEN], p3[PATH_LEN], media_root[PATH_LEN];
+        int android_user = a->uid >= 100000 ? a->uid / 100000 : 0;
+        int data_len = snprintf(p2, sizeof(p2), "%.470s", a->data_dir);
+        if (data_len < 0 || (size_t)data_len >= sizeof(p2)) {
+            g_err_count++;
+            continue;
+        }
+        uint64_t d = is_dir(p2) ? dir_size(p2, 0) : 0;
+        uint64_t e = 0, o = 0;
+        if (resolve_user_media_root(android_user, media_root, sizeof(media_root)) == 0) {
+            int ext_len = snprintf(p2, sizeof(p2), "%.300s/Android/data/%.150s", media_root, a->pkg);
+            int obb_len = snprintf(p3, sizeof(p3), "%.300s/Android/obb/%.150s", media_root, a->pkg);
+            if (ext_len < 0 || (size_t)ext_len >= sizeof(p2) ||
+                obb_len < 0 || (size_t)obb_len >= sizeof(p3)) {
+                g_err_count++;
+            } else {
+                e = is_dir(p2) ? dir_size(p2, 0) : 0;
+                o = is_dir(p3) ? dir_size(p3, 0) : 0;
+            }
+        } else {
+            /* 外部存储不可访问时不能伪装成完整结果；私有 dataDir 仍可独立统计。 */
+            g_err_count++;
+        }
         if (d + e + o == 0) continue;
 
         AppSize *x = &arr[n++];
