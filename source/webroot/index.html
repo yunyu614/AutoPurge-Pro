@@ -246,37 +246,58 @@
       <div id="duplicateScanHint" class="scan-hint">尚未扫描</div>
       <div id="duplicateList" class="app-list"><div class="empty">尚未识别重复文件</div></div>
     </div>
-    <div class="panel">
-      <div class="panel-head"><h3>安装包扫描</h3><button class="btn tiny" id="btnScanApks" onclick="scanApks()">扫描 APK</button></div>
-      <div class="note">识别 APK / XAPK / APKS / APKM，并检查 ZIP 文件头。当前不解析应用包名、版本和签名证书；安装包自动清理由概览页的独立开关控制。</div>
+    <div class="panel apk-panel">
+      <div class="panel-head"><h3>安装包扫描</h3><button class="btn tiny primary" id="btnScanApks" onclick="scanApks()">扫描安装包</button></div>
+      <div class="note">识别 APK / XAPK / APKS / APKM。可勾选普通共享存储中的安装包手动删除；受保护目录、扫描不完整或读取异常时会禁用删除。ZIP 文件头检查不等于签名验证。</div>
+      <div class="apk-toolbar">
+        <span class="foot-sum" id="apkPickedCount">未选择</span>
+        <div class="head-tools">
+          <button class="btn tiny" onclick="selectAllApks(true)">全选</button>
+          <button class="btn tiny" onclick="selectAllApks(false)">清空</button>
+          <button class="btn tiny danger" id="btnDeleteApks" onclick="deleteSelectedApks()" disabled>删除选中</button>
+        </div>
+      </div>
       <div id="apkScanHint" class="scan-hint">尚未扫描</div>
       <div id="apkList" class="app-list"><div class="empty">尚未扫描安装包</div></div>
     </div>
   </section>
 
-    <section id="page-mine" class="page">
-    <div class="hero"><h2>我的</h2><div class="note">项目管理、开发者信息与使用边界。</div></div>
-    <div class="panel mine-project">
-      <div class="mine-brand"><div class="mine-mark">AP</div><div><h3>AutoPurge Pro</h3><p>Android Root 清理与空间管理模块</p></div></div>
-      <div class="mine-meta"><span>项目作者</span><strong>liancan</strong></div>
-      <div class="mine-meta"><span>项目仓库</span><strong>GitHub · yunyu614</strong></div>
+    <section id="page-mine" class="page mine-page">
+    <div class="mine-heading">
+      <div><span class="mine-eyebrow">ACCOUNT & PROJECT</span><h2>我的</h2><p>项目入口、维护信息与使用说明</p></div>
+      <div class="mine-heading-mark">AP</div>
+    </div>
+    <div class="mine-project-card">
+      <div class="mine-project-top">
+        <div class="mine-mark">AP</div>
+        <div class="mine-project-title"><h3>AutoPurge Pro</h3><p>Android Root 清理与空间管理</p></div>
+        <span class="mine-version" id="mineVersion">v5.0.0-dev</span>
+      </div>
+      <div class="mine-project-meta">
+        <div><span>项目作者</span><strong>liancan</strong></div>
+        <div><span>项目类型</span><strong>KernelSU / Root 模块</strong></div>
+      </div>
       <div class="mine-links">
-        <a class="mine-link primary-link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener">打开 GitHub 仓库 ↗</a>
-        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/releases" target="_blank" rel="noopener">版本与模块下载 ↗</a>
-        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/issues" target="_blank" rel="noopener">问题反馈 ↗</a>
+        <a class="mine-link primary-link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener"><span>GitHub 项目主页</span><b>↗</b></a>
+        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/releases" target="_blank" rel="noopener"><span>版本与模块下载</span><b>↗</b></a>
+        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/issues" target="_blank" rel="noopener"><span>问题反馈与建议</span><b>↗</b></a>
       </div>
     </div>
-    <div class="panel">
-      <button class="row-item" onclick="switchPage('rules')"><div class="row-text"><h4>安全规则与清理名单</h4><p>黑名单、白名单、规则说明</p></div><span>›</span></button>
-      <button class="row-item" onclick="switchPage('settings')"><div class="row-text"><h4>自动维护与设置</h4><p>计划任务、主题和其他设置</p></div><span>›</span></button>
-      <button class="row-item" onclick="switchPage('logs')"><div class="row-text"><h4>清理历史与日志</h4><p>任务记录、运行日志和诊断信息</p></div><span>›</span></button>
+    <div class="mine-section-label">快捷管理</div>
+    <div class="mine-shortcuts">
+      <button class="mine-shortcut" onclick="switchPage('rules')"><span class="mine-shortcut-icon">◇</span><span><strong>安全规则</strong><small>黑名单、白名单与 MT 名单</small></span><b>›</b></button>
+      <button class="mine-shortcut" onclick="switchPage('settings')"><span class="mine-shortcut-icon">⚙</span><span><strong>自动维护与设置</strong><small>计划任务、主题和界面选项</small></span><b>›</b></button>
+      <button class="mine-shortcut" onclick="switchPage('logs')"><span class="mine-shortcut-icon">≡</span><span><strong>清理历史与日志</strong><small>任务记录、运行日志和诊断</small></span><b>›</b></button>
     </div>
-    <div class="panel"><h3>免责声明</h3><div class="mine-disclaimer">
+    <div class="mine-section-label">使用须知</div>
+    <div class="mine-disclaimer-card">
+      <div class="mine-disclaimer-title"><span>!</span><div><strong>免责声明</strong><small>使用前请阅读以下说明</small></div></div>
       <p>本模块通过 Root 权限访问设备文件系统。扫描结果仅用于辅助识别，不保证对所有 ROM、系统版本和第三方应用都能准确判断文件用途。</p>
       <p>清理、删除、卸载残留处理等操作可能造成数据丢失、应用异常或需要重新下载资源。执行前请核对路径与内容，并自行备份重要数据。</p>
       <p>因误操作、设备环境差异、系统更新或第三方软件行为造成的损失，由使用者自行承担。作者与项目维护者不对数据丢失、设备故障或其他直接及间接损失作出保证。</p>
       <p>本项目按现状提供，不构成数据恢复、安全审计或专业维护服务。请仅在你拥有管理权限的设备上使用。</p>
-    </div></div>
+    </div>
+    <div class="mine-footer">AutoPurge Pro · 由社区持续维护</div>
   </section>
 
   <section id="page-rules" class="page">
