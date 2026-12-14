@@ -29,7 +29,7 @@ for base in /data/adb/modules/Clear_Rubbish /data/adb/ksu/modules/Clear_Rubbish;
   if [ -f "$base/bin/interval_daemon.sh" ]; then
     /system/bin/sh "$base/bin/interval_daemon.sh" stop >/dev/null 2>&1
   fi
-  stop_pid_if_owned "$base/cron.pid" "crond"
+  stop_pid_if_owned "$base/cron.pid" "$base/cron.d"
   # Legacy resident workers are module-owned; only signal matching command lines.
   for name in MainControl SmartClear LogClear; do
     for proc in /proc/[0-9]*; do
