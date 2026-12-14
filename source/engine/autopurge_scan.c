@@ -1020,13 +1020,39 @@ static uint64_t clear_dir_fd(int dirfd, int *removed, int *failed) {
     return freed;
 }
 
+/* 从根目录逐级 openat(O_NOFOLLOW)，目录清理不再通过完整路径跟随中间软链接。 */
+static int open_dir_nofollow_path(const char *path) {
+    if (!path || path[0] != '/' || strlen(path) >= PATH_LEN * 2) return -1;
+    char copy[PATH_LEN * 2];
+    snprintf(copy, sizeof(copy), "%s", path);
+    int dirfd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0) return -1;
+    char *save = NULL;
+    char *part = strtok_r(copy + 1, "/", &save);
+    while (part) {
+        if (!*part || !strcmp(part, ".") || !strcmp(part, "..")) {
+            close(dirfd);
+            errno = EINVAL;
+            return -1;
+        }
+        int nextfd = openat(dirfd, part,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (nextfd < 0) {
+            close(dirfd);
+            return -1;
+        }
+        close(dirfd);
+        dirfd = nextfd;
+        part = strtok_r(NULL, "/", &save);
+    }
+    return dirfd;
+}
+
 static uint64_t clear_dir_contents(const char *path, int *removed, int *failed) {
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open_dir_nofollow_path(path);
     if (fd < 0) { (*failed)++; return 0; }
-    struct stat before, after;
-    if (lstat(path, &before) != 0 || fstat(fd, &after) != 0 ||
-        !S_ISDIR(before.st_mode) || before.st_dev != after.st_dev ||
-        before.st_ino != after.st_ino) {
+    struct stat opened;
+    if (fstat(fd, &opened) != 0 || !S_ISDIR(opened.st_mode)) {
         close(fd);
         (*failed)++;
         return 0;
@@ -1036,8 +1062,8 @@ static uint64_t clear_dir_contents(const char *path, int *removed, int *failed) 
     return freed;
 }
 
-/* 对共享存储普通文件使用父目录 fd + unlinkat，避免检查路径后父目录被替换造成 TOCTOU。 */
-static int unlink_shared_regular_file(const char *path, uint64_t *size_out) {
+/* 所有普通文件统一使用逐级 no-follow 父目录 fd + unlinkat，避免 TOCTOU。 */
+static int unlink_regular_file_nofollow(const char *path, uint64_t *size_out) {
     char copy[PATH_LEN * 2];
     if (!path || strlen(path) >= sizeof(copy)) return -1;
     snprintf(copy, sizeof(copy), "%s", path);
@@ -1120,13 +1146,10 @@ static int cmd_clean(int apply) {
         uint64_t freed;
         if (S_ISDIR(st.st_mode)) {
             freed = clear_dir_contents(line, &removed, &failed);
-        } else if (is_manual_shared_file_path(line)) {
-            freed = 0;
-            if (unlink_shared_regular_file(line, &freed) != 0) { freed = 0; failed = 1; }
-            else removed = 1;
         } else {
-            freed = (uint64_t)st.st_size;
-            if (unlink(line) != 0) { freed = 0; failed = 1; } else removed = 1;
+            freed = 0;
+            if (unlink_regular_file_nofollow(line, &freed) != 0) { freed = 0; failed = 1; }
+            else removed = 1;
         }
         if (failed == 0) {
             ok_count++;
