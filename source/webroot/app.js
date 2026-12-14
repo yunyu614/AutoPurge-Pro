@@ -316,8 +316,13 @@ async function scanApks() {
     const d = await scanCmd("apk /sdcard 500");
     STATE.apkItems = d.items || [];
     const valid = STATE.apkItems.filter((x) => x.zip_header_valid === true).length;
+    const budgetLimited = d.scanned_entries >= 100000 || Number(d.errors || 0) > 0;
+    const listLimited = Number(d.total || 0) > STATE.apkItems.length;
     hint.textContent = "发现 " + Number(d.total || 0) + " 个文件；ZIP 文件头正常 " +
-      valid + " 个" + (d.truncated ? "；列表已截断至 500 项" : "");
+      valid + " 个" +
+      (d.truncated && budgetLimited ? "；扫描达到安全上限，结果不完整" :
+        listLimited ? "；列表仅显示前 " + STATE.apkItems.length + " 项" : "") +
+      (Number(d.errors || 0) ? "；读取异常 " + Number(d.errors) + " 处" : "");
     box.innerHTML = STATE.apkItems.map((x) =>
       '<div class="row-item"><div class="row-text"><h4>' +
       esc(x.name || String(x.path).split("/").pop()) + '</h4><p>' + esc(x.path) +
