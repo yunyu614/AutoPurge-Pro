@@ -370,7 +370,11 @@ static int cmd_corpse(void) {
     int first = 1;
     for (int r = 0; r < 2; r++) {
         DIR *d = opendir(roots[r]);
-        if (!d) continue;
+        if (!d) {
+            /* 不存在属于正常情况；权限或 I/O 错误必须暴露，不能伪装成无残留。 */
+            if (errno != ENOENT && errno != ENOTDIR) g_err_count++;
+            continue;
+        }
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
             if (tree_budget_exhausted()) break;
@@ -378,7 +382,11 @@ static int cmd_corpse(void) {
             if (e->d_name[0] == '.') continue;
             if (find_app(e->d_name)) continue;   /* 应用还在，跳过 */
             char full[PATH_LEN];
-            snprintf(full, sizeof(full), "%s/%s", roots[r], e->d_name);
+            int written = snprintf(full, sizeof(full), "%s/%s", roots[r], e->d_name);
+            if (written < 0 || (size_t)written >= sizeof(full)) {
+                g_err_count++;
+                continue;
+            }
             if (!is_dir(full) || is_symlink(full)) continue;
             uint64_t sz = dir_size(full, 0);
             if (sz == 0) continue; /* 已清空的残留根目录不再重复展示 */
