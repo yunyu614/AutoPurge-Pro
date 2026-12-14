@@ -1165,6 +1165,8 @@ static int cmd_storage(const char *root) {
 
 /* ---------- 安装包发现（只读，不参与自动清理） ---------- */
 #define APK_MAX 500
+#define APK_SCAN_ENTRY_BUDGET 100000
+#define APK_SCAN_TIME_BUDGET_SECONDS 10
 typedef struct {
     char path[PATH_LEN];
     uint64_t size;
@@ -1173,6 +1175,19 @@ typedef struct {
 static ApkEntry g_apks[APK_MAX];
 static int g_apk_count = 0;
 static long g_apk_total = 0;
+static long g_apk_scanned_entries = 0;
+static long g_apk_errors = 0;
+static int g_apk_truncated = 0;
+static time_t g_apk_started = 0;
+
+static int apk_budget_exhausted(void) {
+    if (g_apk_scanned_entries >= APK_SCAN_ENTRY_BUDGET ||
+        (g_apk_started && time(NULL) - g_apk_started >= APK_SCAN_TIME_BUDGET_SECONDS)) {
+        g_apk_truncated = 1;
+        return 1;
+    }
+    return 0;
+}
 
 static int is_package_archive(const char *name) {
     const char *ext = ext_of(name);
@@ -1198,17 +1213,21 @@ static int zip_header_valid(const char *path) {
 }
 
 static void walk_apk(const char *path, int depth, int limit) {
-    if (depth > 24 || g_apk_total >= 100000) return;
+    if (depth > 24) { g_apk_truncated = 1; return; }
+    if (apk_budget_exhausted()) return;
     DIR *d = opendir(path);
-    if (!d) return;
+    if (!d) { g_apk_errors++; return; }
     struct dirent *e;
     char child[PATH_LEN * 2];
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (apk_budget_exhausted()) break;
+        g_apk_scanned_entries++;
         int n = snprintf(child, sizeof(child), "%s/%.500s", path, e->d_name);
-        if (n < 0 || (size_t)n >= sizeof(child)) continue;
+        if (n < 0 || (size_t)n >= sizeof(child)) { g_apk_errors++; continue; }
         struct stat st;
-        if (lstat(child, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+        if (lstat(child, &st) != 0) { g_apk_errors++; continue; }
+        if (S_ISLNK(st.st_mode)) continue;
         if (S_ISDIR(st.st_mode)) {
             if (strstr(child, "/Android/data/") || strstr(child, "/Android/obb/")) continue;
             walk_apk(child, depth + 1, limit);
@@ -1226,18 +1245,25 @@ static void walk_apk(const char *path, int depth, int limit) {
 }
 
 static int cmd_apk(const char *root, int limit) {
-    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..")) {
+    struct stat root_st;
+    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..") ||
+        lstat(root, &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
         fprintf(stderr, "ERR invalid scan root\n");
         return 1;
     }
     if (limit < 1 || limit > APK_MAX) limit = APK_MAX;
     g_apk_count = 0;
     g_apk_total = 0;
+    g_apk_scanned_entries = 0;
+    g_apk_errors = 0;
+    g_apk_truncated = 0;
+    g_apk_started = time(NULL);
     walk_apk(root, 0, limit);
     printf("{\"ok\":true,\"root\":");
     json_str(root);
-    printf(",\"total\":%ld,\"truncated\":%s,\"items\":[",
-        g_apk_total, g_apk_total > g_apk_count ? "true" : "false");
+    printf(",\"total\":%ld,\"scanned_entries\":%ld,\"truncated\":%s,\"errors\":%ld,\"items\":[",
+        g_apk_total, g_apk_scanned_entries,
+        (g_apk_truncated || g_apk_total > g_apk_count) ? "true" : "false", g_apk_errors);
     for (int i = 0; i < g_apk_count; i++) {
         if (i) putchar(',');
         printf("{\"path\":");
