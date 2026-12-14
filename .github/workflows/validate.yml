@@ -196,6 +196,26 @@ jobs:
           print("Residue scan root fallback and incomplete-scan error reporting passed")
           PY
 
+      - name: Verify app-size scan uses real per-user storage roots
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
+          start = c.index("static int resolve_user_media_root")
+          end = c.index("static void usage(void)", start)
+          appsize = c[c.index("static int cmd_appsize", start):end]
+          assert "resolve_shared_scan_root(\"/sdcard\"" in c[start:c.index("static int cmd_duplicates", start)]
+          assert '"/data/media/%d"' in c[start:end]
+          assert '"/storage/emulated/%d"' in c[start:end]
+          assert "a->data_dir" in appsize
+          assert "resolve_user_media_root(android_user" in appsize
+          assert '"/sdcard/Android/data/' not in appsize
+          assert '"/sdcard/Android/obb/' not in appsize
+          print("app-size scan uses package dataDir and per-user shared-storage roots")
+          PY
+
       - name: Test read-only APK archive discovery
         shell: bash
         run: |
