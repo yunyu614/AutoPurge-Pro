@@ -374,6 +374,38 @@ async function scanFiles() {
   }
 }
 
+/* ---------- 重复文件识别（只读，不提供批量删除） ---------- */
+async function scanDuplicates() {
+  const btn = document.getElementById("btnScanDuplicates");
+  const hint = document.getElementById("duplicateScanHint");
+  const box = document.getElementById("duplicateList");
+  if (!Bridge.ready) { toast("未连接 Root"); return; }
+  btn.disabled = true;
+  hint.textContent = "正在按文件大小筛选，再对候选文件计算哈希并逐字节核验…";
+  box.innerHTML = '<div class="empty">扫描中…</div>';
+  try {
+    const d = await scanCmd("duplicates /sdcard 1048576");
+    const groups = d.groups || [];
+    box.innerHTML = groups.map((group, index) => {
+      const files = group.files || [];
+      return '<div class="row-item"><div class="row-text"><h4>重复组 ' +
+        (index + 1) + ' · ' + files.length + ' 个文件</h4><p>' +
+        files.map((item) => esc(item.path)).join('<br>') +
+        '</p></div><strong>' + fmt(group.size || 0) + '</strong></div>';
+    }).join("") || '<div class="empty">没有发现符合条件的重复文件</div>';
+    hint.textContent = "发现 " + groups.length + " 组重复文件 · " +
+      Number(d.duplicate_file_count || 0) + " 个文件 · 理论可回收 " +
+      fmt(d.duplicate_bytes_reclaimable || 0) +
+      (d.truncated ? " · 已达到扫描/哈希预算，结果不完整" : " · 扫描完整") +
+      (Number(d.errors || 0) ? " · 读取异常 " + Number(d.errors) + " 处" : "");
+  } catch (e) {
+    hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
+    box.innerHTML = '<div class="empty">暂时无法完成重复文件识别</div>';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ---------- 应用缓存（分页） ---------- */
 async function resetCacheList() {
   STATE.cache = [];
