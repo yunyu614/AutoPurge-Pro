@@ -293,6 +293,28 @@ jobs:
           print("bounded storage scan and symlink tests passed")
           PY
 
+      - name: Test recursive scan budget and partial-result metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          python3 - "$root" <<'PY'
+          import os, sys
+          root = sys.argv[1]
+          for i in range(150100):
+              open(os.path.join(root, f"entry-{i:06d}"), "wb").close()
+          PY
+          /tmp/autopurge_scan_check dir "$root" > /tmp/autopurge-dir-budget.json
+          python3 - /tmp/autopurge-dir-budget.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["ok"] is True, result
+          assert result["truncated"] is True, result
+          assert result["scanned_entries"] == 150000, result
+          print("recursive scan entry budget passed")
+          PY
+
       - name: Check WebUI JavaScript syntax
         run: node --check source/webroot/app.js
 
