@@ -417,6 +417,7 @@ jobs:
           uninstall = Path("source/uninstall.sh").read_text(encoding="utf-8")
           interval = Path("source/bin/interval_daemon.sh").read_text(encoding="utf-8")
           timing = Path("source/Configuration_File/自定义定时设置/Timing_Settings.sh").read_text(encoding="utf-8")
+          ctl = Path("source/bin/autopurge_ctl.sh").read_text(encoding="utf-8")
           assert 'CONFIG_WAS_PRESENT=true' in install
           preserve = install.index('if [ "$CONFIG_WAS_PRESENT" = "false" ]; then')
           end = install.index('\n    fi', preserve)
@@ -432,6 +433,8 @@ jobs:
           assert 'proc_start_time "$CROND_PID"' in timing
           assert '[ "$actual_start" = "$expected_start" ]' in timing, "crond PID must be checked against process start identity"
           assert 'rm -f "$base/cron.starttime" "$base/cron.starttime.tmp"' in uninstall
+          assert ctl.count('owner.tmp.$') >= 3, "lock owner temp files must be unique per process"
+          assert 'owner.tmp.$"' not in ctl, "lock owner temp filename must not use a literal dollar"
           print("upgrade preservation and process identity guards passed")
           PY
           tmp="$(mktemp -d)"
