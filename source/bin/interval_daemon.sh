@@ -109,11 +109,11 @@ read_pid() {
 acquire_daemon_lock() {
     local owner current owner_start actual_start stale_dir recovery="$LOCK_DIR.recover"
     if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf '%s\n' "$" > "$LOCK_DIR/pid" 2>/dev/null || {
+        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
             rmdir "$LOCK_DIR" 2>/dev/null
             return 1
         }
-        proc_start_time "$" > "$LOCK_DIR/starttime" 2>/dev/null || :
+        proc_start_time "$$" > "$LOCK_DIR/starttime" 2>/dev/null || :
         return 0
     fi
     owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
@@ -137,11 +137,11 @@ acquire_daemon_lock() {
     rmdir "$recovery" 2>/dev/null
 
     if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf '%s\n' "$" > "$LOCK_DIR/pid" 2>/dev/null || {
+        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
             rmdir "$LOCK_DIR" 2>/dev/null
             return 1
         }
-        proc_start_time "$" > "$LOCK_DIR/starttime" 2>/dev/null || :
+        proc_start_time "$$" > "$LOCK_DIR/starttime" 2>/dev/null || :
         return 0
     fi
     return 1
@@ -150,8 +150,8 @@ acquire_daemon_lock() {
 release_daemon_lock() {
     local owner current
     owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
-    [ "$owner" = "$" ] || return 0
-    [ "$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')" = "$(proc_start_time "$" 2>/dev/null)" ] || return 0
+    [ "$owner" = "$$" ] || return 0
+    [ "$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')" = "$(proc_start_time "$$" 2>/dev/null)" ] || return 0
     rm -f "$LOCK_DIR/pid" "$LOCK_DIR/starttime" 2>/dev/null
     rmdir "$LOCK_DIR" 2>/dev/null
     current=$(read_pid)
@@ -183,8 +183,8 @@ stop_daemon() {
 }
 
 write_pid() {
-    printf '%s\n' "$" > "$PID_FILE" 2>/dev/null || return 1
-    proc_start_time "$" > "$START_FILE.tmp" 2>/dev/null || :
+    printf '%s\n' "$$" > "$PID_FILE" 2>/dev/null || return 1
+    proc_start_time "$$" > "$START_FILE.tmp" 2>/dev/null || :
     [ ! -s "$START_FILE.tmp" ] || mv -f "$START_FILE.tmp" "$START_FILE"
     chmod 600 "$PID_FILE" "$START_FILE" 2>/dev/null
     return 0
