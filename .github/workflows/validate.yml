@@ -440,22 +440,31 @@ jobs:
           root="/data/media/0/AutoPurge-CI-$RANDOM-$$"
           protected_file="/data/media/0/Documents/keep-$RANDOM-$.txt"
           android_protected_file="/data/media/0/Android/keep-$RANDOM-$.bin"
+          system_file="/data/anr/AutoPurge-CI-$RANDOM-$$.log"
+          system_dir="/data/anr/AutoPurge-CI-dir-$RANDOM-$$"
           outside="$(mktemp -d)"
-          trap 'sudo rm -rf "$root" "$outside"; sudo rm -f "$protected_file" "$android_protected_file"' EXIT
-          sudo mkdir -p "$root" /data/media/0/Documents /data/media/0/Android
+          trap 'sudo rm -rf "$root" "$outside" "$system_dir"; sudo rm -f "$protected_file" "$android_protected_file" "$system_file"' EXIT
+          sudo mkdir -p "$root" /data/media/0/Documents /data/media/0/Android "$system_dir/nested"
           printf 'delete-me' | sudo tee "$root/remove.bin" >/dev/null
           printf 'keep-me' | sudo tee "$protected_file" >/dev/null
           printf 'android-private' | sudo tee "$android_protected_file" >/dev/null
+          printf 'system-log' | sudo tee "$system_file" >/dev/null
+          printf 'nested-log' | sudo tee "$system_dir/nested/remove.log" >/dev/null
           printf 'outside-secret' > "$outside/secret.txt"
           sudo ln -s "$outside" "$root/linked"
-          { printf '%s\n' "$root/remove.bin"; printf '%s\n' "$protected_file"; printf '%s\n' "$android_protected_file"; printf '%s\n' "$root/linked/secret.txt"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
-          python3 - /tmp/autopurge-shared-file-delete.json "$root/remove.bin" "$outside/secret.txt" <<'PY'
+          sudo ln -s "$outside" "$system_dir/linked"
+          { printf '%s\\n' "$root/remove.bin"; printf '%s\\n' "$protected_file"; printf '%s\\n' "$android_protected_file"; printf '%s\\n' "$root/linked/secret.txt"; printf '%s\\n' "$system_file"; printf '%s\\n' "$system_dir"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
+          python3 - /tmp/autopurge-shared-file-delete.json "$root/remove.bin" "$outside/secret.txt" "$system_file" "$system_dir" <<'PY'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
-          assert result["deleted"] == 1 and result["rejected"] == 3, result
+          assert result["deleted"] == 3 and result["rejected"] == 3, result
           assert not os.path.exists(sys.argv[2]), "selected shared file was not deleted"
           assert os.path.exists(sys.argv[3]), "symlink target was modified"
-          print("explicit shared-file deletion and fd-relative containment tests passed")
+          assert not os.path.exists(sys.argv[4]), "system log file was not deleted through fd-relative unlinkat"
+          assert os.path.isdir(sys.argv[5]), "selected system directory root must be preserved"
+          assert not os.path.exists(os.path.join(sys.argv[5], "nested")), "system directory contents were not cleared"
+          assert not os.path.exists(os.path.join(sys.argv[5], "linked")), "symlink entry should be removed without following it"
+          print("shared-file and system-log cleanup use fd-relative no-follow traversal")
           PY
 
       - name: Test bounded storage scan and symlink handling
