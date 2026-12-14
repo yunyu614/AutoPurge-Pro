@@ -294,15 +294,15 @@ async function runScan() {
   }
 }
 
-async function scanCmd(arg) {
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" scan ${arg}`, 45000);
+async function scanCmd(arg, timeoutMs = 90000) {
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" scan ${arg}`, timeoutMs);
   const d = parseLoose(r.stdout);
-  if (r.errno !== 0 || !d) {
-    throw new Error(`scan ${arg} errno=${r.errno} ${String(r.stdout || "").trim().slice(0, 80)}`);
+  if (r.errno !== 0 || !d || d.ok === false) {
+    const detail = String(r.stderr || r.stdout || (d && d.error) || "").trim().slice(0, 180);
+    throw new Error(`scan ${arg} errno=${r.errno}${detail ? " · " + detail : ""}`);
   }
   return d;
 }
-
 /* ---------- 安装包发现（只读） ---------- */
 async function scanApks() {
   const btn = document.getElementById("btnScanApks");
@@ -441,7 +441,7 @@ async function loadMoreCache() {
     renderCacheList();
     if (!items.length) toast("没有更多了");
   } catch (e) {
-    toast("加载失败");
+    toast(`加载失败：${String(e.message || e).slice(0, 90)}`);
   } finally {
     btn.disabled = false;
   }
@@ -523,7 +523,7 @@ function renderSystemList() {
   if (!STATE.system.length) { box.innerHTML = '<div class="empty">没有发现系统垃圾</div>'; return; }
   box.innerHTML = STATE.system.map((it) => {
     const lv = String(it.risk || "L2").toLowerCase();
-    const eligible = it.cleanup_allowed === true;
+    const eligible = it.cleanup_allowed === true || it.manual_confirm_only === true;
     return `
       <div class="app-row ${eligible ? "" : "muted-row"}">
         <div class="app-meta">
@@ -566,7 +566,7 @@ function renderCorpseList() {
 }
 
 function toggleCorpse(path, on) {
-  if (on && !STATE.corpse.some((x) => x.path === path && x.cleanup_allowed === true)) return;
+  if (on && !STATE.corpse.some((x) => x.path === path && (x.cleanup_allowed === true || x.manual_confirm_only === true))) return;
   if (on) STATE.corpsePicked.add(path); else STATE.corpsePicked.delete(path);
   const row = document.querySelector(`.app-row[data-path="${CSS.escape(path)}"]`);
   if (row) row.classList.toggle("picked", on);
@@ -577,8 +577,8 @@ async function cleanCorpse() {
   if (!STATE.corpsePicked.size) { toast("没有选中残留"); return; }
   if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？只删除这些目录，不动其他文件。`)) return;
   const paths = [...STATE.corpsePicked].filter((p) =>
-    STATE.corpse.some((x) => x.path === p && x.cleanup_allowed === true));
-  if (!paths.length) { toast("这些残留仅供识别，当前未达到安全清理条件"); return; }
+    STATE.corpse.some((x) => x.path === p && (x.cleanup_allowed === true || x.manual_confirm_only === true)));
+  if (!paths.length) { toast("没有可人工确认的残留目录"); return; }
   const btn = document.getElementById("btnCleanCorpse");
   btn.disabled = true;
   try {
