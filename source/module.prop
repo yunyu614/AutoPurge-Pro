@@ -1,6 +1,6 @@
 id=Clear_Rubbish
 name=AutoPurge Pro
-version=v5.0.0-dev
-versionCode=5000
+version=v5.0.1-dev
+versionCode=5001
 author=liancan
 description=KernelSU Root cleanup module with WebUI, safe cache scanning and storage analysis
