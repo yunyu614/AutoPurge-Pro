@@ -108,7 +108,7 @@ jobs:
           mkdir -p "$tmp/module/engine"
           cat > "$tmp/module/engine/autopurge_scan" <<'SH'
           #!/bin/sh
-          sleep 3
+          sleep 20
           printf '%s\n' '{"ok":true,"deleted":0,"failed":0,"rejected":0,"freed_size":0}'
           SH
           chmod 755 "$tmp/module/engine/autopurge_scan"
@@ -116,9 +116,21 @@ jobs:
           first_pid=$!
           sleep 1
           second="$(env AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" sh "$GITHUB_WORKSPACE/source/bin/autopurge_ctl.sh" clean_scan apply </dev/null)"
-          wait "$first_pid"
           grep -q 'already_running' <<< "$second"
-          echo "cleanup executor mutual exclusion passed"
+          lock="$tmp/config/.cleanup.lock"
+          test -s "$lock/pid"
+          test -s "$lock/starttime"
+          owner="$(cat "$lock/pid")"
+          start="$(cat "$lock/starttime")"
+          test "$owner" = "$first_pid"
+          [[ "$start" =~ ^[0-9]+$ ]]
+          # SIGTERM must release the lock; EXIT cleanup is a second safety net.
+          kill -TERM "$first_pid"
+          set +e
+          wait "$first_pid"
+          set -e
+          test ! -e "$lock"
+          echo "cleanup mutual exclusion, PID identity and signal release passed"
 
       - name: Validate KernelSU Modules package and metadata
         uses: KernelSU-Modules/tools/actions/module-release@e72995777c079c0bb32c49cd6fccd2773ebb0987
