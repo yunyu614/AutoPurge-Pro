@@ -775,4 +775,4 @@ jobs:
           name: AutoPurge-Pro-module-${{ github.sha }}
           path: dist/*.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
