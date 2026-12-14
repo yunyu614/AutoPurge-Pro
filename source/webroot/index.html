@@ -109,7 +109,7 @@
     <details class="panel fold" id="foldTasks">
       <summary>
         <h3>各项清理任务</h3>
-        <span class="fold-state" id="taskState">5 项</span>
+        <span class="fold-state" id="taskState">6 项</span>
       </summary>
       <div class="fold-body">
         <div class="note">总开关关闭时，这些任务都不会自动执行；手动清理不受影响。</div>
@@ -129,6 +129,18 @@
           <div class="row-text"><h4>模块残留</h4><p>只清理本模块目录内的 .bak 备份</p></div>
           <label class="switch"><input type="checkbox" id="swModResidue" onchange="toggleSwitch('module_residue_cleaning', this.checked)" /><span></span></label>
         </div>
+        <div class="row-item">
+          <div class="row-text"><h4>APK 清理</h4><p>仅处理下载目录内的安装包</p></div>
+          <label class="switch"><input type="checkbox" id="swApkClean" onchange="toggleSwitch('apk_cleaning', this.checked)" /><span></span></label>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>定时清理</h4><p>按设置页的计划时间执行</p></div>
+          <label class="switch"><input type="checkbox" id="swTimed" onchange="toggleSwitch('timed_cleaning', this.checked)" /><span></span></label>
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn" onclick="applyServices()">应用并启动服务</button>
+        </div>
+      </div>
         <div class="row-item">
           <div class="row-text"><h4>定时清理</h4><p>按设置页的计划时间执行</p></div>
           <label class="switch"><input type="checkbox" id="swTimed" onchange="toggleSwitch('timed_cleaning', this.checked)" /><span></span></label>
@@ -235,8 +247,8 @@
       <div id="fileTopList" class="app-list"><div class="empty">尚未扫描</div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>本地安装包识别</h3><button class="btn tiny" id="btnScanApks" onclick="scanApks()">扫描本地安装包</button></div>
-      <div class="note">只读识别手机存储中已有的 APK / XAPK / APKS / APKM 文件，并检查 ZIP 文件头。这里扫描的是用户文件，不是 AutoPurge Pro 本身；模块仍通过 ZIP 安装。本功能不安装、不删除文件，也不解析包名、版本和签名证书。</div>
+      <div class="panel-head"><h3>安装包扫描</h3><button class="btn tiny" id="btnScanApks" onclick="scanApks()">扫描 APK</button></div>
+      <div class="note">识别 APK / XAPK / APKS / APKM，并检查 ZIP 文件头。当前不解析应用包名、版本和签名证书；安装包自动清理由概览页的独立开关控制。</div>
       <div id="apkScanHint" class="scan-hint">尚未扫描</div>
       <div id="apkList" class="app-list"><div class="empty">尚未扫描安装包</div></div>
     </div>
