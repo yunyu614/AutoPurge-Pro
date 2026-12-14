@@ -519,7 +519,7 @@ static int load_rules(const char *file, const char *vendor) {
 
 /* 展开一级通配：把星号前的父目录列出来逐个拼接 */
 static void expand_and_scan(const char *pattern, uint64_t *total, int *hits) {
-    char *star = strchr(pattern, '*');
+    const char *star = strchr(pattern, '*');
     if (!star) {
         if (is_dir(pattern)) {
             uint64_t sz = dir_size(pattern, 0);
@@ -704,26 +704,6 @@ static int has_segment(const char *path, const char *seg) {
         p += sl;
     }
     return 0;
-}
-
-/* Android/data 下的路径只允许 cache 结尾：那里放的是应用数据、游戏资源、
-   预下载包，删错了要重下几十 GB，不能靠"目录名像缓存"来判断。 */
-static int android_data_cache_only(const char *path) {
-    static const char *roots[] = {
-        "/sdcard/Android/data",
-        "/storage/emulated/0/Android/data",
-        "/data/media/0/Android/data",
-    };
-    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
-        if (!str_prefix(path, roots[i])) continue;
-        size_t l = strlen(path);
-        const char *tail_cache = "/cache";
-        const char *tail_code = "/code_cache";
-        if (l >= strlen(tail_cache) && !strcmp(path + l - strlen(tail_cache), tail_cache)) return 1;
-        if (l >= strlen(tail_code) && !strcmp(path + l - strlen(tail_code), tail_code)) return 1;
-        return 0;
-    }
-    return 1;
 }
 
 /* ---------- 白名单 ---------- */
