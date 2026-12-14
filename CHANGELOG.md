@@ -11,6 +11,9 @@ AutoPurge Pro 是面向 Android Root 环境的清理、文件整理与自动维�
 - 递归清理改为目录文件描述符相对操作：`openat(O_NOFOLLOW)`、`fstatat(AT_SYMLINK_NOFOLLOW)`、`unlinkat`，并校验打开目录的设备号和 inode。符号链接只移除链接本身，特殊文件拒绝处理。
 - WebUI 应用缓存扫描后不再默认全选；卸载残留的 `cleanup_allowed=false` 项不再允许勾选或提交删除。
 - 清理路径通过 Base64 作为标准输入数据传递，避免把文件路径直接拼进 Shell 命令。
+- 应用缓存扫描容量提升至 4096 条，并按 packages.list 的 dataDir 与 UID 推导 CE / DE / 外部缓存路径，支持次级 Android 用户。
+- 修正 packages.list 第三个字段的含义：作为 debuggable 标志输出，不再误标为 user_id。
+- 系统规则扫描显式返回 cleanup_allowed；只允许 L1/L2 且通过清理路径白名单的精确规则进入清理流程，并将白名单传入扫描端。
 - 主导航调整为「首页 / 清理 / 文件 / 我的」四栏；文件页接入现有只读存储扫描，展示类型分布和大文件排行。
 - 新增只读 APK/XAPK/APKS/APKM 发现与 ZIP 文件头检查；不解析签名、不删除文件。
 - CI 增加原生扫描器主机编译、APK 识别/异常容器、应用私有目录边界与符号链接目标保护回归测试；构建流程从审计后的 C 源码重新生成 ARM64 Android 扫描器。
