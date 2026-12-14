@@ -1163,6 +1163,204 @@ static int cmd_storage(const char *root) {
 
 
 
+/* ---------- 重复文件识别（只读，不执行删除） ---------- */
+#define DUP_ENTRY_BUDGET 100000
+#define DUP_TIME_BUDGET_SECONDS 12
+#define DUP_HASH_BYTE_BUDGET (128ULL * 1024ULL * 1024ULL)
+#define DUP_MAX_FILES 10000
+#define DUP_MIN_BYTES (1024ULL * 1024ULL)
+
+typedef struct {
+    char path[PATH_LEN * 2];
+    uint64_t size;
+    uint64_t hash;
+    int hashed;
+    int emitted;
+} DupFile;
+
+static DupFile g_dup_files[DUP_MAX_FILES];
+static int g_dup_count;
+static long g_dup_entries;
+static long g_dup_errors;
+static uint64_t g_dup_hash_bytes;
+static int g_dup_truncated;
+static time_t g_dup_started;
+
+static int dup_budget_exhausted(void) {
+    if (g_dup_entries >= DUP_ENTRY_BUDGET ||
+        g_dup_hash_bytes >= DUP_HASH_BYTE_BUDGET ||
+        (g_dup_started && time(NULL) - g_dup_started >= DUP_TIME_BUDGET_SECONDS)) {
+        g_dup_truncated = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void walk_duplicates(const char *path, int depth, uint64_t min_size) {
+    if (depth > 20) { g_dup_truncated = 1; return; }
+    if (dup_budget_exhausted()) return;
+    DIR *d = opendir(path);
+    if (!d) { g_dup_errors++; return; }
+    struct dirent *e;
+    char child[PATH_LEN * 2];
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (dup_budget_exhausted()) break;
+        g_dup_entries++;
+        int n = snprintf(child, sizeof(child), "%s/%.500s", path, e->d_name);
+        if (n < 0 || (size_t)n >= sizeof(child)) { g_dup_errors++; continue; }
+        struct stat st;
+        if (lstat(child, &st) != 0) { g_dup_errors++; continue; }
+        if (S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            /* 应用私有数据和 OBB 不属于普通共享文件整理范围。 */
+            if (strstr(child, "/Android/data/") || strstr(child, "/Android/obb/")) continue;
+            walk_duplicates(child, depth + 1, min_size);
+        } else if (S_ISREG(st.st_mode) && (uint64_t)st.st_size >= min_size) {
+            if (g_dup_count >= DUP_MAX_FILES) { g_dup_truncated = 1; continue; }
+            DupFile *it = &g_dup_files[g_dup_count++];
+            snprintf(it->path, sizeof(it->path), "%s", child);
+            it->size = (uint64_t)st.st_size;
+            it->hash = 0;
+            it->hashed = 0;
+            it->emitted = 0;
+        }
+    }
+    closedir(d);
+}
+
+static int cmp_dup_size(const void *a, const void *b) {
+    const DupFile *x = (const DupFile *)a, *y = (const DupFile *)b;
+    if (x->size < y->size) return -1;
+    if (x->size > y->size) return 1;
+    return strcmp(x->path, y->path);
+}
+
+/* FNV-1a 仅用于快速分桶；最终仍逐字节核对，避免哈希碰撞导致误报。 */
+static int dup_hash_file(DupFile *it) {
+    FILE *f = fopen(it->path, "rb");
+    if (!f) { g_dup_errors++; return -1; }
+    unsigned char buf[32768];
+    uint64_t h = 1469598103934665603ULL;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        if (g_dup_hash_bytes + n > DUP_HASH_BYTE_BUDGET ||
+            (g_dup_started && time(NULL) - g_dup_started >= DUP_TIME_BUDGET_SECONDS)) {
+            g_dup_truncated = 1;
+            fclose(f);
+            return -1;
+        }
+        g_dup_hash_bytes += n;
+        for (size_t i = 0; i < n; i++) {
+            h ^= buf[i];
+            h *= 1099511628211ULL;
+        }
+    }
+    if (ferror(f)) { g_dup_errors++; fclose(f); return -1; }
+    fclose(f);
+    it->hash = h;
+    it->hashed = 1;
+    return 0;
+}
+
+static int dup_files_equal(const char *a, const char *b) {
+    FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
+    if (!fa || !fb) {
+        if (fa) fclose(fa);
+        if (fb) fclose(fb);
+        g_dup_errors++;
+        return 0;
+    }
+    unsigned char ba[32768], bb[32768];
+    int equal = 1;
+    for (;;) {
+        size_t na = fread(ba, 1, sizeof(ba), fa);
+        size_t nb = fread(bb, 1, sizeof(bb), fb);
+        if (na != nb || memcmp(ba, bb, na) != 0) { equal = 0; break; }
+        if (na == 0) {
+            if (ferror(fa) || ferror(fb)) { g_dup_errors++; equal = 0; }
+            break;
+        }
+    }
+    fclose(fa);
+    fclose(fb);
+    return equal;
+}
+
+static int cmd_duplicates(const char *root, uint64_t min_size) {
+    struct stat root_st;
+    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..") ||
+        lstat(root, &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
+        fprintf(stderr, "ERR invalid scan root\n");
+        return 1;
+    }
+    g_dup_count = 0;
+    g_dup_entries = 0;
+    g_dup_errors = 0;
+    g_dup_hash_bytes = 0;
+    g_dup_truncated = 0;
+    g_dup_started = time(NULL);
+    walk_duplicates(root, 0, min_size);
+    qsort(g_dup_files, g_dup_count, sizeof(DupFile), cmp_dup_size);
+
+    /* 仅对相同大小的候选计算哈希，显著减少读盘量。 */
+    for (int i = 0; i < g_dup_count;) {
+        int end = i + 1;
+        while (end < g_dup_count && g_dup_files[end].size == g_dup_files[i].size) end++;
+        if (end - i > 1) {
+            for (int j = i; j < end; j++) {
+                if (dup_budget_exhausted()) break;
+                dup_hash_file(&g_dup_files[j]);
+            }
+        }
+        i = end;
+        if (g_dup_truncated) break;
+    }
+
+    printf("{\"ok\":true,\"root\":");
+    json_str(root);
+    printf(",\"min_size\":%llu,\"scanned_entries\":%ld,\"candidate_files\":%d,\"hashed_bytes\":%llu,\"truncated\":%s,\"errors\":%ld,\"groups\":[",
+        (unsigned long long)min_size, g_dup_entries, g_dup_count,
+        (unsigned long long)g_dup_hash_bytes, g_dup_truncated ? "true" : "false", g_dup_errors);
+
+    int first_group = 1;
+    uint64_t duplicate_bytes = 0;
+    int duplicate_files = 0;
+    for (int i = 0; i < g_dup_count; i++) {
+        DupFile *base = &g_dup_files[i];
+        if (base->emitted || !base->hashed) continue;
+        int matches[DUP_MAX_FILES];
+        int match_count = 0;
+        matches[match_count++] = i;
+        for (int j = i + 1; j < g_dup_count; j++) {
+            DupFile *other = &g_dup_files[j];
+            if (other->size > base->size) break;
+            if (!other->hashed || other->size != base->size || other->hash != base->hash || other->emitted) continue;
+            if (dup_files_equal(base->path, other->path)) {
+                matches[match_count++] = j;
+                other->emitted = 1;
+            }
+        }
+        if (match_count < 2) continue;
+        base->emitted = 1;
+        if (!first_group) putchar(',');
+        first_group = 0;
+        printf("{\"size\":%llu,\"files\":[", (unsigned long long)base->size);
+        for (int k = 0; k < match_count; k++) {
+            if (k) putchar(',');
+            printf("{\"path\":");
+            json_str(g_dup_files[matches[k]].path);
+            printf("}");
+        }
+        printf("]}");
+        duplicate_bytes += base->size * (uint64_t)(match_count - 1);
+        duplicate_files += match_count;
+    }
+    printf("],\"duplicate_bytes_reclaimable\":%llu,\"duplicate_file_count\":%d}\n",
+        (unsigned long long)duplicate_bytes, duplicate_files);
+    return 0;
+}
+
 /* ---------- 安装包发现（只读，不参与自动清理） ---------- */
 #define APK_MAX 500
 #define APK_SCAN_ENTRY_BUDGET 100000
@@ -1360,6 +1558,7 @@ static void usage(void) {
         "  appsize [--limit N]  各应用总占用（含 Android/data 与 obb）\n"
         "  clean [--apply]      从 stdin 读取路径并清理（默认 dry-run）\n"
         "  storage [ROOT]       存储分析：大文件排行与类型统计\n"
+        "  duplicates [ROOT] [--min BYTES] 只读查找重复文件\n"
         "  apk [ROOT] [--limit N] 只读发现 APK/XAPK/APKS/APKM\n"
         "  system [--rules F]   系统垃圾扫描（规则驱动）\n"
         "  version\n");
@@ -1404,6 +1603,14 @@ int main(int argc, char **argv) {
         const char *root = argc > 2 ? argv[2] : "/sdcard";
         if (root[0] != '/') { fprintf(stderr, "ERR need absolute root\n"); return 1; }
         return cmd_storage(root);
+    }
+    if (!strcmp(c, "duplicates")) {
+        const char *root = argc > 2 && argv[2][0] != '-' ? argv[2] : "/sdcard";
+        uint64_t min_size = DUP_MIN_BYTES;
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--min") && i + 1 < argc) min_size = (uint64_t)strtoull(argv[++i], NULL, 10);
+        }
+        return cmd_duplicates(root, min_size);
     }
     if (!strcmp(c, "apk")) {
         const char *root = argc > 2 ? argv[2] : "/sdcard";
