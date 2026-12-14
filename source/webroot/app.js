@@ -692,8 +692,11 @@ async function loadAppSize() {
     const d = parseLoose(r.stdout);
     if (!d || !d.items) throw new Error("无数据");
     const total = Number(d.total_all || 0);
+    const scanErrors = Number(d.errors || 0);
     document.getElementById("appsizeState").textContent =
-      (d.truncated === true ? "部分统计 · " : "") + `${d.apps || 0} 个 · ${fmt(total)}`;
+      (d.truncated === true || scanErrors > 0 ? "部分统计 · " : "") +
+      `${d.apps || 0} 个 · ${fmt(total)}` +
+      (scanErrors > 0 ? ` · 跳过/读取失败 ${scanErrors} 处` : "");
     box.innerHTML = d.items.map((it) => {
       const ic = iconOf(it.package);
       return `
