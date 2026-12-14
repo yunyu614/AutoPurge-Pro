@@ -1,5 +1,5 @@
 ##########################################################################################
-# AutoPurge Pro v5.0.0-dev 安装脚本
+# AutoPurge Pro v5.0.1-dev 安装脚本
 # Author: liancan
 ##########################################################################################
 SKIPMOUNT=false
@@ -88,14 +88,13 @@ ask_feature() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v5.0.0-dev"
+    ui_print "   AutoPurge Pro v5.0.1-dev"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
-    ui_print " - 新增: 独立扫描引擎，自动发现应用与缓存"
-    ui_print " - 新增: 应用占用分析（私有数据 + Android/data + obb）"
-    ui_print " - 新增: 六道校验清理执行器，扫描与删除分离"
-    ui_print " - 修正: 白名单真正生效（路径前缀 + 包名双匹配）"
-    ui_print " - 移除: 文件整理与归档功能"
+    ui_print " - 应用缓存、系统规则与卸载残留扫描"
+    ui_print " - 存储分析、大文件排行、重复文件识别"
+    ui_print " - APK / XAPK / APKS / APKM 扫描与受限手动删除"
+    ui_print " - 扫描与删除分离，执行端重新校验路径与保护范围"
     ui_print "===================================================="
 }
 
@@ -209,5 +208,5 @@ set_permissions() {
     chmod 2770 "$TARGET_DIR/自定义定时设置" 2>/dev/null
     chmod 0755 "$TARGET_DIR/自定义定时设置/Timing_Settings.sh" 2>/dev/null
     find "$TARGET_DIR/" -type f -name "*.conf" -exec chmod 644 {} + 2>/dev/null
-    ui_print "- 安装完成！请在 KernelSU / APatch / MMRL 中打开 WebUI 使用。"
+    ui_print "- 安装完成！请在 KernelSU 管理器中打开 WebUI 使用；其他 Root 管理器需单独验证。"
 }
