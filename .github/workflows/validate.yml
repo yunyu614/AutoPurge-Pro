@@ -275,6 +275,28 @@ jobs:
           print("Incomplete cache scans cannot be selected or cleaned from the UI")
           PY
 
+      - name: Verify every destructive path uses no-follow fd traversal
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
+          start = c.index("static int open_dir_nofollow_path")
+          end = c.index("static int cmd_clean", start)
+          helpers = c[start:end]
+          clean_start = c.index("static int cmd_clean")
+          clean_end = c.index("static int cmd_", clean_start + 20)
+          clean = c[clean_start:clean_end]
+          assert 'openat(dirfd, part' in helpers
+          assert 'O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC' in helpers
+          assert 'open_dir_nofollow_path(path)' in helpers
+          assert 'unlink_regular_file_nofollow(line, &freed)' in clean
+          assert 'unlink(line)' not in clean
+          assert 'clear_dir_contents(line, &removed, &failed)' in clean
+          print("directory and regular-file cleanup use fd-relative no-follow traversal")
+          PY
+
       - name: Test read-only APK archive discovery
         shell: bash
         run: |
