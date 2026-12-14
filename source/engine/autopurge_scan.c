@@ -1334,8 +1334,6 @@ static int dup_files_equal(const char *a, const char *b) {
 static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap) {
     if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..")) return -1;
     if (!realpath(root, resolved) || strlen(resolved) >= cap) return -1;
-    if (strcmp(resolved, "/storage/emulated/0") != 0 &&
-        strcmp(resolved, "/data/media/0") != 0) return -1;
     struct stat st;
     return stat(resolved, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
 }
