@@ -3,7 +3,7 @@
 ## v5.0.0-dev（共享存储扫描与清理交互修复）
 
 - 应用缓存扫描改为一次原生扫描、前端本地分页，避免每次点击“加载更多”都重新遍历全部应用缓存；显示已加载数量与匹配总数，扫描预算耗尽时仍禁止执行不完整清单的缓存清理。
-- APK、重复文件与内部存储扫描统一将 Android 标准共享存储入口映射至 `/data/media/0`，降低部分 ROM 经 emulated-storage/FUSE 路径遍历时返回 `EACCES` 的概率；CI 增加路由回归检查。
+- APK、重复文件与内部存储扫描统一优先探测 Android 物理共享存储目录 `/data/media/0`，无法访问时回退到 `/storage/emulated/0`，降低部分 ROM 经 emulated-storage/FUSE 路径遍历时返回 `EACCES` 的概率；CI 增加路由回归检查。
 - 文件页大文件排行扩展至 50 项；允许用户逐项勾选保护范围之外的普通文件并二次确认删除。
 - 共享存储普通文件删除改用父目录文件描述符与 `unlinkat`，逐级 `O_NOFOLLOW` 打开父目录，降低路径检查与删除之间的 TOCTOU 风险。
 - 手动删除保护范围扩大到整个 `Android` 目录树，以及 DCIM、Pictures、Movies、Documents 和模块配置目录；重复文件与 APK 扫描继续保持只读。
