@@ -415,7 +415,11 @@ async function deleteSelectedFiles() {
     toast("已提交删除任务，正在等待结果");
     const result = await waitCleanerResult(job.out);
     if (result && result.ok === true) {
-      toast(`删除完成：${result.deleted || 0} 项，释放 ${fmt(result.freed_size || 0)}`);
+      const deleted = Number(result.deleted || 0);
+      const failed = Number(result.failed || 0);
+      const rejected = Number(result.rejected || 0);
+      const status = failed || rejected ? "部分完成" : "删除完成";
+      toast(`${status}：已删除 ${deleted} 项 · 失败 ${failed} 项 · 安全拦截 ${rejected} 项 · 释放 ${fmt(result.freed_size || 0)}`);
       STATE.filePicked = new Set();
       await scanFiles();
     } else toast("删除未完成，请查看扫描结果与日志");
