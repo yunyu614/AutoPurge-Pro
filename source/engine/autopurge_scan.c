@@ -885,15 +885,21 @@ static int is_manual_corpse_path(const char *path) {
     return find_app(pkg) == NULL;
 }
 
-static int is_manual_download_file_path(const char *path) {
-    static const char *roots[] = {"/sdcard/Download/", "/storage/emulated/0/Download/",
-        "/data/media/0/Download/"};
+static int is_manual_shared_file_path(const char *path) {
+    static const char *roots[] = {"/sdcard/", "/storage/emulated/0/", "/data/media/0/"};
+    static const char *protected[] = {
+        "/DCIM", "/Pictures", "/Movies", "/Documents",
+        "/Android/data", "/Android/obb", "/Android/media", "/Android/Clear"
+    };
+    int under_root = 0;
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
         size_t n = strlen(roots[i]);
-        if (strncmp(path, roots[i], n) == 0 && path[n] != '\0' &&
-            !strstr(path + n, "/../") && !strstr(path + n, "/..")) return 1;
+        if (strncmp(path, roots[i], n) == 0 && path[n] != '\0') { under_root = 1; break; }
     }
-    return 0;
+    if (!under_root || strstr(path, "/../") || strstr(path, "/..")) return 0;
+    for (size_t i = 0; i < sizeof(protected) / sizeof(protected[0]); i++)
+        if (strstr(path, protected[i]) != NULL) return 0;
+    return 1;
 }
 
 static int path_is_allowed(const char *path) {
@@ -905,7 +911,7 @@ static int path_is_allowed(const char *path) {
 
     /* 仅允许用户明确勾选的卸载残留：Android/data 或 obb 下单个包名目录，
        且包名必须已从系统包清单确认不存在。 */
-    if (is_manual_corpse_path(path) || is_manual_download_file_path(path)) return 1;
+    if (is_manual_corpse_path(path) || is_manual_shared_file_path(path)) return 1;
 
     if (is_exact_app_cache_path(path) || is_exact_shared_cache_path(path))
         return 1;
@@ -1010,6 +1016,7 @@ static int cmd_clean(int apply) {
 
         struct stat st;
         if (!reject && lstat(line, &st) != 0) reject = "not_found";
+        if (!reject && is_manual_shared_file_path(line) && !S_ISREG(st.st_mode)) reject = "manual_file_only";
         if (!reject && !S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) reject = "not_regular";
 
         if (!first) putchar(',');
