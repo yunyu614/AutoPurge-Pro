@@ -357,6 +357,10 @@ async function scanFiles() {
   const hint = document.getElementById("fileScanHint");
   if (!Bridge.ready) { toast("未连接 Root"); return; }
   btn.disabled = true;
+  STATE.fileScanIncomplete = true; // 扫描期间及失败时均禁止沿用旧结果删除
+  STATE.filePicked = new Set();
+  const deleteBtn = document.getElementById("btnDeleteFiles");
+  if (deleteBtn) deleteBtn.disabled = true;
   hint.textContent = "正在分析共享存储…";
   try {
     const d = await scanCmd("storage /sdcard");
