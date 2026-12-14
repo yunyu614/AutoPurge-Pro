@@ -146,6 +146,22 @@ jobs:
       - name: Compile native scanner on host for source validation
         run: cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
 
+      - name: Verify scanner errors use real line endings
+        shell: bash
+        run: |
+          set -euo pipefail
+          if /tmp/autopurge_scan_check storage /autopurge-ci-path-that-does-not-exist >/dev/null 2>/tmp/autopurge-storage-error.txt; then
+            echo "invalid storage root unexpectedly succeeded" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          error = Path("/tmp/autopurge-storage-error.txt").read_bytes()
+          assert error.endswith(b"\\n"), error
+          assert not error.endswith(b"\\\\n\\n"), error
+          print("scanner error output newline formatting passed")
+          PY
+
       - name: Verify Android shared storage bypasses FUSE aliases
         shell: bash
         run: |
