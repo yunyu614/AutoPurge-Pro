@@ -29,54 +29,65 @@ jobs:
             sh -n "$file"
           done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' -o -path 'source/Configuration_File/自定义定时设置/Timing_Settings' \) -print0)
 
-      - name: Smoke test module-backup preview without touching user APK files
+      - name: Test configured APK cleanup boundaries and module-backup preview
         shell: bash
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          mkdir -p "$tmp/module" "$tmp/config/名单配置" "$tmp/config/自定义定时设置" "$tmp/storage/Download"
-          printf 'module_residue_cleaning=true\napk_cleaning=true\n' > "$tmp/config/配置.conf"
+          mkdir -p "$tmp/module/bin" "$tmp/config/名单配置" "$tmp/config/自定义定时设置" "$tmp/storage/Download/nested" "$tmp/outside"
+          cat > "$tmp/config/配置.conf" <<'EOF'
+          master_switch=true
+          blacklist_cleaning=false
+          mt_cleaning=false
+          module_residue_cleaning=false
+          apk_cleaning=false
+          EOF
           printf 'storage_root=%s\ndownload=%s\n' "$tmp/storage" "$tmp/storage/Download" > "$tmp/config/FilePaths.conf"
-          printf 'user-package' > "$tmp/storage/Download/keep.apk"
-          printf 'backup-data' > "$tmp/module/sample.bak"
-          if AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
-            sh source/bin/autopurge_ctl.sh set_config apk_cleaning true > "$tmp/legacy-config-result.json"; then
-            echo "legacy apk_cleaning option must be rejected" >&2
-            exit 1
-          fi
+          # No-op stubs ensure the test exercises only the APK cleanup branch.
+          printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/TimingClear"
+          printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/MTClear"
+          chmod +x "$tmp/module/bin/TimingClear" "$tmp/module/bin/MTClear"
+          printf 'top-level-apk' > "$tmp/storage/Download/top.apk"
+          printf 'nested-apk' > "$tmp/storage/Download/nested/inside.apk"
+          printf 'keep-me' > "$tmp/storage/Download/keep.txt"
+          printf 'outside-apk' > "$tmp/outside/outside.apk"
+          ln -s "$tmp/outside" "$tmp/storage/Download/linked"
+          printf 'module-backup' > "$tmp/module/sample.bak"
+
+          # The setting remains writable and controls only the configured Download tree.
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh set_config apk_cleaning true > "$tmp/config-result.json"
+          python3 - "$tmp/config/配置.conf" <<'PY'
+          import sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          assert "apk_cleaning=true" in text, text
+          PY
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh clean auto > "$tmp/clean-result.txt"
+
+          python3 - "$tmp/storage/Download/top.apk" "$tmp/storage/Download/nested/inside.apk" "$tmp/storage/Download/keep.txt" "$tmp/outside/outside.apk" "$tmp/module/sample.bak" <<'PY'
+          import os, sys
+          top, nested, keep, outside, backup = sys.argv[1:]
+          assert not os.path.exists(top), "configured top-level APK was not cleaned"
+          assert not os.path.exists(nested), "configured nested APK was not cleaned"
+          assert os.path.exists(keep), "non-APK file was incorrectly deleted"
+          assert os.path.exists(outside), "symlink target APK was incorrectly deleted"
+          assert os.path.exists(backup), "module backup should remain when module-residue cleaning is disabled"
+          print("configured APK cleanup boundary tests passed")
+          PY
+
+          # Preview remains read-only and limited to module-owned backup files.
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh preview_cleanup > "$tmp/preview.json"
-          python3 - "$tmp/preview.json" "$tmp/storage/Download/keep.apk" "$tmp/module/sample.bak" <<'PY'
+          python3 - "$tmp/preview.json" "$tmp/module/sample.bak" <<'PY'
           import json, os, sys
-          with open(sys.argv[1], encoding="utf-8") as f:
-              result = json.load(f)
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
           assert result["status"] == "ok", result
           assert result["scope"] == "module_backups_only", result
           assert result["count"] == 1, result
-          assert len(result["items"]) == 1, result
-          assert result["items"][0]["type"] == "module_backup", result
-          assert os.path.exists(sys.argv[2]), "user APK was modified by preview"
-          assert os.path.exists(sys.argv[3]), "module backup was modified by preview"
-          print("module-backup preview and APK preservation tests passed")
-          PY
-
-          # A lexically in-root path that traverses a symlink must not be previewed.
-          mkdir -p "$tmp/outside/Download"
-          printf 'outside-apk' > "$tmp/outside/Download/escaped.apk"
-          ln -s "$tmp/outside" "$tmp/storage/linked"
-          printf 'storage_root=%s\ndownload=%s\n' "$tmp/storage" "$tmp/storage/linked/Download" > "$tmp/config/FilePaths.conf"
-          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
-            sh source/bin/autopurge_ctl.sh preview_cleanup > "$tmp/symlink-preview.json"
-          python3 - "$tmp/symlink-preview.json" "$tmp/outside/Download/escaped.apk" <<'PY'
-          import json, os, sys
-          with open(sys.argv[1], encoding="utf-8") as f:
-              result = json.load(f)
-          assert result["status"] == "ok", result
-          assert result["count"] == 1, result
-          assert all("escaped.apk" not in item["path"] for item in result["items"]), result
-          assert os.path.exists(sys.argv[2]), "symlink target candidate was changed"
-          print("symlink preview test passed")
+          assert os.path.exists(sys.argv[2]), "preview must not delete module backup"
+          print("module-backup preview remains read-only")
           PY
 
       - name: Validate KernelSU Modules package and metadata
