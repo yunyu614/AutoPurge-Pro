@@ -29,35 +29,36 @@ jobs:
             sh -n "$file"
           done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' -o -path 'source/Configuration_File/自定义定时设置/Timing_Settings' \) -print0)
 
-      - name: Smoke test cleanup preview without deleting candidates
+      - name: Smoke test module-backup preview without touching user APK files
         shell: bash
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           mkdir -p "$tmp/module" "$tmp/config/名单配置" "$tmp/config/自定义定时设置" "$tmp/storage/Download"
-          printf 'apk_cleaning=false\nmodule_residue_cleaning=true\napk_cleaning=false\n' > "$tmp/config/配置.conf"
+          printf 'module_residue_cleaning=true\napk_cleaning=true\n' > "$tmp/config/配置.conf"
           printf 'storage_root=%s\ndownload=%s\n' "$tmp/storage" "$tmp/storage/Download" > "$tmp/config/FilePaths.conf"
-          printf 'apk-data' > "$tmp/storage/Download/demo.apk"
+          printf 'user-package' > "$tmp/storage/Download/keep.apk"
           printf 'backup-data' > "$tmp/module/sample.bak"
-          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
-            sh source/bin/autopurge_ctl.sh set_config apk_cleaning true module_residue_cleaning true > "$tmp/config-result.json"
-          test "$(grep -c '^apk_cleaning=' "$tmp/config/配置.conf")" -eq 1
-          grep -q '^apk_cleaning=true$' "$tmp/config/配置.conf"
+          if AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh set_config apk_cleaning true > "$tmp/legacy-config-result.json"; then
+            echo "legacy apk_cleaning option must be rejected" >&2
+            exit 1
+          fi
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh preview_cleanup > "$tmp/preview.json"
-          python3 - "$tmp/preview.json" "$tmp/storage/Download/demo.apk" "$tmp/module/sample.bak" <<'PY'
+          python3 - "$tmp/preview.json" "$tmp/storage/Download/keep.apk" "$tmp/module/sample.bak" <<'PY'
           import json, os, sys
           with open(sys.argv[1], encoding="utf-8") as f:
               result = json.load(f)
           assert result["status"] == "ok", result
-          assert result["scope"] == "shell_managed_only", result
-          assert result["count"] == 2, result
-          assert len(result["items"]) == 2, result
-          assert {item["type"] for item in result["items"]} == {"apk", "module_backup"}, result
-          assert os.path.exists(sys.argv[2]), "preview deleted APK candidate"
-          assert os.path.exists(sys.argv[3]), "preview deleted module backup"
-          print("preview smoke test passed")
+          assert result["scope"] == "module_backups_only", result
+          assert result["count"] == 1, result
+          assert len(result["items"]) == 1, result
+          assert result["items"][0]["type"] == "module_backup", result
+          assert os.path.exists(sys.argv[2]), "user APK was modified by preview"
+          assert os.path.exists(sys.argv[3]), "module backup was modified by preview"
+          print("module-backup preview and APK preservation tests passed")
           PY
 
           # A lexically in-root path that traverses a symlink must not be previewed.
@@ -77,11 +78,6 @@ jobs:
           assert os.path.exists(sys.argv[2]), "symlink target candidate was changed"
           print("symlink preview test passed")
           PY
-          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
-            sh source/bin/autopurge_ctl.sh set_config module_residue_cleaning false > /dev/null
-          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
-            sh source/bin/autopurge_ctl.sh clean manual > "$tmp/clean-result.json"
-          test -f "$tmp/outside/Download/escaped.apk"
 
       - name: Validate KernelSU Modules package and metadata
         uses: KernelSU-Modules/tools/actions/module-release@e72995777c079c0bb32c49cd6fccd2773ebb0987
