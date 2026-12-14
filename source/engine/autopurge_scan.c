@@ -382,7 +382,7 @@ static int cmd_corpse(void) {
             printf(",\"size\":%llu,\"category\":\"uninstalled_leftover\",\"risk\":\"%s\",\"note\":",
                    (unsigned long long)sz, risk);
             json_str(note);
-            printf(",\"cleanup_allowed\":false}");
+            printf(",\"cleanup_allowed\":false,\"manual_confirm_only\":true}");
         }
         closedir(d);
     }
@@ -869,12 +869,32 @@ static int is_exact_shared_cache_path(const char *path) {
            exact_pkg_cache(path, "/sdcard/Android/data/");
 }
 
+static int is_manual_corpse_path(const char *path) {
+    static const char *roots[] = {"/sdcard/Android/data/", "/sdcard/Android/obb/",
+        "/storage/emulated/0/Android/data/", "/storage/emulated/0/Android/obb/",
+        "/data/media/0/Android/data/", "/data/media/0/Android/obb/"};
+    const char *pkg = NULL;
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+        size_t n = strlen(roots[i]);
+        if (strncmp(path, roots[i], n) == 0) { pkg = path + n; break; }
+    }
+    if (!pkg || !*pkg || strchr(pkg, '/') || strlen(pkg) >= PKG_LEN || !strchr(pkg, '.')) return 0;
+    for (const char *p = pkg; *p; p++)
+        if (!( (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+               (*p >= '0' && *p <= '9') || *p == '_' || *p == '.' )) return 0;
+    return find_app(pkg) == NULL;
+}
+
 static int path_is_allowed(const char *path) {
     for (int i = 0; i < PROTECTED_COUNT; i++)
         if (str_prefix(path, g_protected_prefix[i])) return 0;
     for (int i = 0; i < PROTECTED_SUBSTR_COUNT; i++)
         if (has_segment(path, g_protected_segment[i])) return 0;
     if (whitelist_path_match(path)) return 0;
+
+    /* 仅允许用户明确勾选的卸载残留：Android/data 或 obb 下单个包名目录，
+       且包名必须已从系统包清单确认不存在。 */
+    if (is_manual_corpse_path(path)) return 1;
 
     if (is_exact_app_cache_path(path) || is_exact_shared_cache_path(path))
         return 1;
@@ -956,6 +976,10 @@ static uint64_t clear_dir_contents(const char *path, int *removed, int *failed) 
 }
 
 static int cmd_clean(int apply) {
+    if (load_packages() < 0) {
+        fprintf(stderr, "ERR cannot verify installed package list for safe cleanup\n");
+        return 2;
+    }
     char line[PATH_LEN * 2];
     printf("{\"ok\":true,\"dry_run\":%s,\"results\":[", apply ? "false" : "true");
     int first = 1;
