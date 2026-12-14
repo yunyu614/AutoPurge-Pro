@@ -115,15 +115,19 @@ on_install() {
     ui_print "  每按一次对应一个问题，安装后可在 WebUI 修改"
     ui_print "---------------------------------------------"
 
-    ask_feature "1/3" "自动清理总开关" \
+    ask_feature "1/4" "自动清理总开关" \
         "关闭后所有自动任务都不会执行，手动清理不受影响"
     SET_MASTER="$ASK_RESULT"
 
-    ask_feature "2/3" "定时清理" \
+    ask_feature "2/4" "定时清理" \
         "每天 00:00 自动执行一次黑名单与系统垃圾清理"
     SET_TIMED="$ASK_RESULT"
 
-    ask_feature "3/3" "模块残留清理" \
+    ask_feature "3/4" "APK 安装包清理" \
+        "仅清理配置的下载目录内的 .apk 安装包，不触碰其他目录"
+    SET_APK="$ASK_RESULT"
+
+    ask_feature "4/4" "模块残留清理" \
         "仅清理本模块目录内明确的 .bak / .backup 备份"
     SET_MOD_RESIDUE="$ASK_RESULT"
 
@@ -145,6 +149,7 @@ on_install() {
     }
     set_conf "master_switch" "$SET_MASTER" "$TARGET_DIR/配置.conf"
     set_conf "timed_cleaning" "$SET_TIMED" "$TARGET_DIR/配置.conf"
+    set_conf "apk_cleaning" "$SET_APK" "$TARGET_DIR/配置.conf"
     set_conf "module_residue_cleaning" "$SET_MOD_RESIDUE" "$TARGET_DIR/配置.conf"
 
     if [ ! -f "$TARGET_DIR/名单配置/黑名单.conf" ]; then
