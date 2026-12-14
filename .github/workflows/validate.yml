@@ -426,6 +426,7 @@ jobs:
           assert "tr -d ' \\r\\n'" in uninstall, "uninstall PID parsing must strip whitespace"
           assert 'START_FILE="$MODDIR/interval.starttime"' in interval
           assert 'proc_start_time' in interval and 'starttime' in interval
+          assert '[ "$current" = "$" ] && rm -f "$PID_FILE" "$START_FILE"' in interval, "daemon must remove only its own stale PID metadata"
           print("upgrade preservation and process identity guards passed")
           PY
           tmp="$(mktemp -d)"
