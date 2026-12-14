@@ -889,8 +889,7 @@ static int is_manual_corpse_path(const char *path) {
 static int is_manual_shared_file_path(const char *path) {
     static const char *roots[] = {"/sdcard/", "/storage/emulated/0/", "/data/media/0/"};
     static const char *protected[] = {
-        "/DCIM", "/Pictures", "/Movies", "/Documents",
-        "/Android/data", "/Android/obb", "/Android/media", "/Android/Clear"
+        "/DCIM", "/Pictures", "/Movies", "/Documents", "/Android"
     };
     int under_root = 0;
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
