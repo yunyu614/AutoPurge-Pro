@@ -122,6 +122,10 @@ acquire_daemon_lock() {
 
     # 单独的恢复锁串行化陈旧实例回收，避免两个启动者互相搬走新锁。
     mkdir "$recovery" 2>/dev/null || return 1
+    if kill -0 "$owner" 2>/dev/null; then
+        actual_start=$(proc_start_time "$owner" 2>/dev/null)
+        [ -n "$actual_start" ] || { rmdir "$recovery" 2>/dev/null; return 1; }
+    fi
     current=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
     if [ "$current" != "$owner" ] || [ "$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')" != "$owner_start" ] || { actual_start=$(proc_start_time "$owner" 2>/dev/null); [ -n "$actual_start" ] && [ "$actual_start" = "$owner_start" ] && pid_is_daemon "$owner"; }; then
         rmdir "$recovery" 2>/dev/null
@@ -155,7 +159,7 @@ release_daemon_lock() {
     rm -f "$LOCK_DIR/pid" "$LOCK_DIR/starttime" 2>/dev/null
     rmdir "$LOCK_DIR" 2>/dev/null
     current=$(read_pid)
-    [ "$current" = "$$" ] && rm -f "$PID_FILE"
+    [ "$current" = "$" ] && rm -f "$PID_FILE" "$START_FILE"
 }
 
 stop_daemon() {
