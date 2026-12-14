@@ -298,6 +298,29 @@ jobs:
           print("packages.list multi-user cache discovery tests passed")
           PY
 
+      - name: Test explicit shared-file deletion and fd-relative containment
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="/data/media/0/AutoPurge-CI-$RANDOM-$"
+          outside="$(mktemp -d)"
+          trap 'sudo rm -rf "$root" "$outside"' EXIT
+          sudo mkdir -p "$root" /data/media/0/Documents
+          printf 'delete-me' | sudo tee "$root/remove.bin" >/dev/null
+          printf 'keep-me' | sudo tee "/data/media/0/Documents/keep-$RANDOM.txt" >/dev/null
+          protected="/data/media/0/Documents/keep-*.txt"
+          printf 'outside-secret' > "$outside/secret.txt"
+          sudo ln -s "$outside" "$root/linked"
+          { printf '%s\n' "$root/remove.bin"; printf '%s\n' "/data/media/0/Documents/keep-$(basename "$protected")"; printf '%s\n' "$root/linked/secret.txt"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
+          python3 - /tmp/autopurge-shared-file-delete.json "$root/remove.bin" "$outside/secret.txt" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["deleted"] == 1 and result["rejected"] == 2, result
+          assert not os.path.exists(sys.argv[2]), "selected shared file was not deleted"
+          assert os.path.exists(sys.argv[3]), "symlink target was modified"
+          print("explicit shared-file deletion and fd-relative containment tests passed")
+          PY
+
       - name: Test bounded storage scan and symlink handling
         shell: bash
         run: |
