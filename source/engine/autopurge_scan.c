@@ -1336,6 +1336,11 @@ static int dup_files_equal(const char *a, const char *b) {
 
 static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap) {
     if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..")) return -1;
+    struct stat link_st;
+    if (lstat(root, &link_st) != 0) return -1;
+    /* Android 的 /sdcard 是系统标准别名；其他软链接扫描根仍拒绝。 */
+    if (S_ISLNK(link_st.st_mode) && strcmp(root, "/sdcard") != 0) return -1;
+    if (!S_ISLNK(link_st.st_mode) && !S_ISDIR(link_st.st_mode)) return -1;
     if (!realpath(root, resolved) || strlen(resolved) >= cap) return -1;
     struct stat st;
     return stat(resolved, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
