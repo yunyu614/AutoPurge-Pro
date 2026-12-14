@@ -69,6 +69,7 @@ const STATE = {
   selected: new Set(),
   apkItems: [],
   filePicked: new Set(),
+  fileTopItems: [],
   rules: { type: "blacklist", lines: [] },
   logCategory: "clean",
 };
@@ -360,6 +361,8 @@ async function scanFiles() {
     const top = d.top_files || [];
     STATE.fileTopItems = top;
     STATE.filePicked = new Set();
+    const deleteBtn = document.getElementById("btnDeleteFiles");
+    if (deleteBtn) deleteBtn.disabled = true;
     document.getElementById("fileTopCount").textContent = top.length;
     const typeNames = { image: "图片", video: "视频", audio: "音频", archive: "压缩包",
       apk: "安装包", doc: "文档", other: "其他", unknown: "未知" };
