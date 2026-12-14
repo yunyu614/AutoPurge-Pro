@@ -440,9 +440,27 @@ jobs:
         run: |
           set -euo pipefail
           ndk="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$ndk/aarch64-linux-android23-clang" -static -O2 -Wall \
+          # Do not statically link Bionic: the static executable inherited an
+          # under-aligned PT_TLS (p_align=8), which Android 17 rejects because
+          # ARM64 executable TLS must be aligned to at least 64 bytes.
+          # Dynamic Bionic linkage keeps libc TLS in libc.so and avoids that
+          # invalid executable PT_TLS segment.
+          "$ndk/aarch64-linux-android23-clang" -fPIE -pie -O2 -Wall \
+            -Wl,-z,max-page-size=16384 \
             -o source/engine/autopurge_scan source/engine/autopurge_scan.c
           file source/engine/autopurge_scan
+          "$ndk/llvm-readelf" -lW source/engine/autopurge_scan > /tmp/autopurge-elf-program-headers.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          headers = Path("/tmp/autopurge-elf-program-headers.txt").read_text()
+          tls = [line for line in headers.splitlines() if re.match(r"\\s*TLS\\s", line)]
+          for line in tls:
+              fields = line.split()
+              align = int(fields[-1], 16)
+              assert align >= 64, f"ARM64 PT_TLS alignment below 64: {line}"
+          print("ARM64 ELF TLS alignment passed:", tls or "no executable PT_TLS segment")
+          PY
 
       - name: Build installable module ZIP
         id: package
