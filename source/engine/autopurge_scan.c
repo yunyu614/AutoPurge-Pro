@@ -29,7 +29,7 @@
 #include <stdint.h>
 #include <fcntl.h>
 
-#define MAX_APPS 512
+#define MAX_APPS 4096
 #define PKG_LEN 160
 #define PATH_LEN 512
 #define VERSION "4.5.3"
@@ -245,9 +245,13 @@ static int cmd_cache(long min_bytes, int skip_running, int limit, int offset) {
         if (whitelist_pkg_match(a->pkg)) continue;
 
         char p1[PATH_LEN], p2[PATH_LEN], p3[PATH_LEN];
-        snprintf(p1, sizeof(p1), "/data/user/0/%.120s/cache", a->pkg);
-        snprintf(p2, sizeof(p2), "/data/user_de/0/%.120s/cache", a->pkg);
-        snprintf(p3, sizeof(p3), "/sdcard/Android/data/%.120s/cache", a->pkg);
+        int android_user = a->uid >= 100000 ? a->uid / 100000 : 0;
+        /* packages.list 的 dataDir 是该应用当前用户的 CE 私有目录；
+         * DE 与共享存储目录按 UID 中的 Android userId 派生。
+         */
+        snprintf(p1, sizeof(p1), "%.470s/cache", a->data_dir);
+        snprintf(p2, sizeof(p2), "/data/user_de/%d/%.120s/cache", android_user, a->pkg);
+        snprintf(p3, sizeof(p3), "/storage/emulated/%d/Android/data/%.120s/cache", android_user, a->pkg);
 
         uint64_t s1 = is_dir(p1) ? dir_size(p1, 0) : 0;
         uint64_t s2 = is_dir(p2) ? dir_size(p2, 0) : 0;
@@ -766,34 +770,47 @@ static int whitelist_pkg_match(const char *pkg) {
 /* 应用私有目录只允许精确的 cache 子目录，不能接受其父目录、
  * cache 的上级目录、code_cache 或任意自定义子目录。
  */
+static int numeric_segment(const char *start, const char **end_out) {
+    const char *p = start;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    if (end_out) *end_out = p;
+    return 1;
+}
+
+static int exact_user_pkg_cache(const char *path, const char *root) {
+    size_t n = strlen(root);
+    if (strncmp(path, root, n) != 0) return 0;
+    const char *user_end = NULL;
+    if (!numeric_segment(path + n, &user_end) || *user_end != '/') return 0;
+    const char *pkg = user_end + 1;
+    const char *slash = strchr(pkg, '/');
+    if (!slash || slash == pkg || strcmp(slash, "/cache") != 0) return 0;
+    return 1;
+}
+
+static int exact_shared_user_cache(const char *path, const char *root) {
+    size_t n = strlen(root);
+    if (strncmp(path, root, n) != 0) return 0;
+    const char *user_end = NULL;
+    if (!numeric_segment(path + n, &user_end) || *user_end != '/') return 0;
+    static const char middle[] = "/Android/data/";
+    if (strncmp(user_end, middle, sizeof(middle) - 1) != 0) return 0;
+    const char *pkg = user_end + sizeof(middle) - 1;
+    const char *slash = strchr(pkg, '/');
+    if (!slash || slash == pkg || strcmp(slash, "/cache") != 0) return 0;
+    return 1;
+}
+
 static int is_exact_app_cache_path(const char *path) {
-    const char *roots[] = {"/data/user/0/", "/data/user_de/0/"};
-    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
-        size_t n = strlen(roots[i]);
-        if (strncmp(path, roots[i], n) != 0) continue;
-        const char *pkg = path + n;
-        const char *slash = strchr(pkg, '/');
-        if (!slash || slash == pkg || strchr(slash + 1, '/')) return 0;
-        return strcmp(slash, "/cache") == 0;
-    }
-    return 0;
+    return exact_user_pkg_cache(path, "/data/user/") ||
+           exact_user_pkg_cache(path, "/data/user_de/");
 }
 
 static int is_exact_shared_cache_path(const char *path) {
-    const char *roots[] = {
-        "/data/media/0/Android/data/",
-        "/storage/emulated/0/Android/data/",
-        "/sdcard/Android/data/"
-    };
-    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
-        size_t n = strlen(roots[i]);
-        if (strncmp(path, roots[i], n) != 0) continue;
-        const char *pkg = path + n;
-        const char *slash = strchr(pkg, '/');
-        if (!slash || slash == pkg || strchr(slash + 1, '/')) return 0;
-        return strcmp(slash, "/cache") == 0;
-    }
-    return 0;
+    return exact_shared_user_cache(path, "/data/media/") ||
+           exact_shared_user_cache(path, "/storage/emulated/") ||
+           exact_user_pkg_cache(path, "/sdcard/Android/data/");
 }
 
 static int path_is_allowed(const char *path) {
