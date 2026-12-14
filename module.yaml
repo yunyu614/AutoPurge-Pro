@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: Clear_Rubbish
 name: AutoPurge Pro
-summary: 面向 Android Root 设备的智能清理模块：自动发现应用、扫描缓存与残留、分析空间占用，六道校验后安全清理。
+summary: KernelSU 优先的 Android Root 清理模块，内置 WebUI 与 ARM64 扫描引擎；以安全缓存扫描和空间分析为核心。
 description: MODULE_DESCRIPTION.md
 homepage: https://github.com/yunyu614/AutoPurge-Pro
 support: https://github.com/yunyu614/AutoPurge-Pro/issues
