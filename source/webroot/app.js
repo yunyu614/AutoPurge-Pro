@@ -737,10 +737,16 @@ async function toggleSwitch(key, on) { await setConfig(key, on); }
 
 async function setConfig(key, val) {
   const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${key} ${val ? "true" : "false"}`, 12000);
-  if (r.errno !== 0) { toast("保存失败"); return; }
-  await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
-  toast("已保存并应用");
-  refreshOverview();
+  const saved = parseLoose(r.stdout);
+  if (r.errno !== 0 || !saved || saved.status !== "ok") {
+    toast("保存失败，正在恢复实际状态");
+    await refreshOverview(true);
+    return;
+  }
+  const applied = await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
+  if (applied.errno !== 0) toast("设置已保存，但服务应用失败");
+  else toast("已保存并应用");
+  await refreshOverview(true);
 }
 
 async function applyServices() {
