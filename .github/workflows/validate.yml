@@ -134,10 +134,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install Android NDK
+      - name: Install Android SDK command-line tools
         uses: android-actions/setup-android@v3
         with:
-          ndk-version: 27.2.12479018
+          packages: platform-tools
+
+      - name: Install pinned Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
 
       - name: Rebuild ARM64 Android scanner from audited source
         shell: bash
