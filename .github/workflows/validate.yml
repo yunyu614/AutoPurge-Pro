@@ -303,19 +303,21 @@ jobs:
         run: |
           set -euo pipefail
           root="/data/media/0/AutoPurge-CI-$RANDOM-$$"
-          protected_file="/data/media/0/Documents/keep-$RANDOM-$$.txt"
+          protected_file="/data/media/0/Documents/keep-$RANDOM-$.txt"
+          android_protected_file="/data/media/0/Android/keep-$RANDOM-$.bin"
           outside="$(mktemp -d)"
-          trap 'sudo rm -rf "$root" "$outside"; sudo rm -f "$protected_file"' EXIT
-          sudo mkdir -p "$root" /data/media/0/Documents
+          trap 'sudo rm -rf "$root" "$outside"; sudo rm -f "$protected_file" "$android_protected_file"' EXIT
+          sudo mkdir -p "$root" /data/media/0/Documents /data/media/0/Android
           printf 'delete-me' | sudo tee "$root/remove.bin" >/dev/null
           printf 'keep-me' | sudo tee "$protected_file" >/dev/null
+          printf 'android-private' | sudo tee "$android_protected_file" >/dev/null
           printf 'outside-secret' > "$outside/secret.txt"
           sudo ln -s "$outside" "$root/linked"
-          { printf '%s\n' "$root/remove.bin"; printf '%s\n' "$protected_file"; printf '%s\n' "$root/linked/secret.txt"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
+          { printf '%s\n' "$root/remove.bin"; printf '%s\n' "$protected_file"; printf '%s\n' "$android_protected_file"; printf '%s\n' "$root/linked/secret.txt"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
           python3 - /tmp/autopurge-shared-file-delete.json "$root/remove.bin" "$outside/secret.txt" <<'PY'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
-          assert result["deleted"] == 1 and result["rejected"] == 2, result
+          assert result["deleted"] == 1 and result["rejected"] == 3, result
           assert not os.path.exists(sys.argv[2]), "selected shared file was not deleted"
           assert os.path.exists(sys.argv[3]), "symlink target was modified"
           print("explicit shared-file deletion and fd-relative containment tests passed")
