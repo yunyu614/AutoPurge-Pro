@@ -239,12 +239,12 @@ async function _refreshOverviewInner() {
   const set = (id, k) => { const el = document.getElementById(id); if (el && k in cfg) el.checked = cfg[k] === true; };
   set("swMaster", "master_switch"); set("swBlackClean", "blacklist_cleaning");
   set("swMtClean", "mt_cleaning"); set("swLogClean", "log_cleaning");
-  set("swModResidue", "module_residue_cleaning"); set("swApkClean", "apk_cleaning");
+  set("swModResidue", "module_residue_cleaning");
   set("swTimed", "timed_cleaning");
   const on = cfg.master_switch === true;
   const el = document.getElementById("autoState");
   if (el) el.textContent = on ? "全部自动任务已启用" : "已关闭，不会自动清理";
-  const subKeys = ["blacklist_cleaning","mt_cleaning","log_cleaning","module_residue_cleaning","apk_cleaning","timed_cleaning"];
+  const subKeys = ["blacklist_cleaning","mt_cleaning","log_cleaning","module_residue_cleaning","timed_cleaning"];
   const enabled = subKeys.filter((k) => cfg[k] === true).length;
   const ts = document.getElementById("taskState");
   if (ts) ts.textContent = `${enabled}/6 已开`;
