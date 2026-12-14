@@ -245,6 +245,33 @@ jobs:
           print("packages.list multi-user cache discovery tests passed")
           PY
 
+      - name: Test bounded storage scan and symlink handling
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          outside="$(mktemp -d)"
+          trap 'rm -rf "$root" "$outside"' EXIT
+          mkdir -p "$root/photos" "$root/archives" "$root/Android/data/com.autopurge.test/cache"
+          printf 'image-data' > "$root/photos/sample.JPG"
+          printf 'archive-data' > "$root/archives/sample.ZIP"
+          printf 'excluded-cache' > "$root/Android/data/com.autopurge.test/cache/item.tmp"
+          printf 'outside-secret' > "$outside/secret.jpg"
+          ln -s "$outside" "$root/linked-outside"
+          /tmp/autopurge_scan_check storage "$root" > /tmp/autopurge-storage.json
+          python3 - /tmp/autopurge-storage.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["ok"] is True, result
+          assert result["files"] == 2, result
+          assert result["total_bytes"] == len("image-data") + len("archive-data"), result
+          assert result["truncated"] is False, result
+          assert result["scanned_entries"] >= 5, result
+          kinds = {item["type"]: item["files"] for item in result["types"]}
+          assert kinds.get("image") == 1 and kinds.get("archive") == 1, kinds
+          print("bounded storage scan and symlink tests passed")
+          PY
+
       - name: Check WebUI JavaScript syntax
         run: node --check source/webroot/app.js
 
