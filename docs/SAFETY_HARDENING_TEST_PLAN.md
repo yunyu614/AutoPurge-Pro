@@ -27,6 +27,8 @@
 - [ ] 存储分析只读，不修改照片、视频、文档或未知文件。
 - [ ] 大文件排行仅允许选择保护范围外的普通文件；保护目录和符号链接不可选。
 - [ ] 重复文件扫描只读识别，逐字节核验；不得出现批量删除入口。
+- [ ] 定时 APK 自动清理开关可保存并在覆盖升级后保留；仅清理用户配置下载目录内最多两层的 APK / XAPK / APKS / APKM 文件。
+- [ ] 定时 APK 清理拒绝存储根目录、下载路径越界、符号链接目录与符号链接文件；下载目录以外的同名安装包保持不变。
 - [ ] APK / XAPK / APKS / APKM 扫描显示名称、路径、大小与 ZIP 文件头检查结果。
 - [ ] APK 文件头正常不应被展示为签名验证通过。
 - [ ] 安装包列表逐项勾选、全选、清空、删除选中均可用。
@@ -56,7 +58,7 @@
 
 - [ ] 修改版本时同步更新 module.prop、WebUI 版本显示和 CHANGELOG。
 - [ ] versionCode 每次正式发布严格递增。
-- [ ] 推送 v* 标签后，发布工作流重建 ARM64 扫描器并调用 KernelSU 官方 module-release action。
+- [ ] 默认分支 CI 重建 ARM64 扫描器并生成安装包；标签发布工作流只下载同一提交的成功构建产物，校验后调用 KernelSU 官方 module-release action。
 - [ ] Release 已发布、不可变，且恰好有一个符合 assetPattern 的模块 ZIP。
 - [ ] KernelSU Modules 首次收录审核通过后，新 Release 能自动同步。
 - [ ] 在 KernelSU Manager 中验证 updateJson 更新检查和升级安装。
