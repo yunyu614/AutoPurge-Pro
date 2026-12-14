@@ -25,6 +25,7 @@ SCHED_VERSION=2
 PID_FILE="$MODDIR/interval.pid"
 LOCK_DIR="$MODDIR/.interval_daemon.lock"
 LOG_FILE="$MODDIR/interval.log"
+START_FILE="$MODDIR/interval.starttime"
 SCRIPT_PATH="$SCRIPT_DIR/interval_daemon.sh"
 
 getv() {
@@ -77,16 +78,25 @@ unit_cn() {
     esac
 }
 
+proc_start_time() {
+    local pid="$1"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$pid/stat" ] || return 1
+    sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{ if ($20 ~ /^[0-9]+$/) print $20; else exit 1 }'
+}
+
 pid_is_daemon() {
-    local pid="$1" cmd=""
+    local pid="$1" cmd="" expected_start="" actual_start=""
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
     [ -r "/proc/$pid/cmdline" ] || return 1
+    expected_start=$(cat "$START_FILE" 2>/dev/null | tr -d ' \r\n')
+    if [ -n "$expected_start" ]; then
+        actual_start=$(proc_start_time "$pid" 2>/dev/null)
+        [ -n "$actual_start" ] && [ "$actual_start" = "$expected_start" ] || return 1
+    fi
     cmd="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
-    case "$cmd" in
-        *"$SCRIPT_PATH"*) ;;
-        *) return 1 ;;
-    esac
+    case "$cmd" in *"$SCRIPT_PATH"*) ;; *) return 1 ;; esac
     [ "$pid" != "$$" ] || return 1
     return 0
 }
@@ -97,21 +107,23 @@ read_pid() {
 }
 
 acquire_daemon_lock() {
-    local owner current stale_dir recovery="$LOCK_DIR.recover"
+    local owner current owner_start actual_start stale_dir recovery="$LOCK_DIR.recover"
     if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
+        printf '%s\n' "$" > "$LOCK_DIR/pid" 2>/dev/null || {
             rmdir "$LOCK_DIR" 2>/dev/null
             return 1
         }
+        proc_start_time "$" > "$LOCK_DIR/starttime" 2>/dev/null || :
         return 0
     fi
     owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
+    owner_start=$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')
     case "$owner" in ''|*[!0-9]*) return 1 ;; esac
 
     # 单独的恢复锁串行化陈旧实例回收，避免两个启动者互相搬走新锁。
     mkdir "$recovery" 2>/dev/null || return 1
     current=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
-    if [ "$current" != "$owner" ] || pid_is_daemon "$owner"; then
+    if [ "$current" != "$owner" ] || [ "$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')" != "$owner_start" ] || { actual_start=$(proc_start_time "$owner" 2>/dev/null); [ -n "$actual_start" ] && [ "$actual_start" = "$owner_start" ] && pid_is_daemon "$owner"; }; then
         rmdir "$recovery" 2>/dev/null
         return 1
     fi
@@ -120,15 +132,16 @@ acquire_daemon_lock() {
         rmdir "$recovery" 2>/dev/null
         return 1
     fi
-    rm -f "$stale_dir/pid" 2>/dev/null
+    rm -f "$stale_dir/pid" "$stale_dir/starttime" 2>/dev/null
     rmdir "$stale_dir" 2>/dev/null
     rmdir "$recovery" 2>/dev/null
 
     if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
+        printf '%s\n' "$" > "$LOCK_DIR/pid" 2>/dev/null || {
             rmdir "$LOCK_DIR" 2>/dev/null
             return 1
         }
+        proc_start_time "$" > "$LOCK_DIR/starttime" 2>/dev/null || :
         return 0
     fi
     return 1
@@ -137,8 +150,9 @@ acquire_daemon_lock() {
 release_daemon_lock() {
     local owner current
     owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
-    [ "$owner" = "$$" ] || return 0
-    rm -f "$LOCK_DIR/pid" 2>/dev/null
+    [ "$owner" = "$" ] || return 0
+    [ "$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')" = "$(proc_start_time "$" 2>/dev/null)" ] || return 0
+    rm -f "$LOCK_DIR/pid" "$LOCK_DIR/starttime" 2>/dev/null
     rmdir "$LOCK_DIR" 2>/dev/null
     current=$(read_pid)
     [ "$current" = "$$" ] && rm -f "$PID_FILE"
@@ -165,12 +179,14 @@ stop_daemon() {
         kill -9 "$pid" 2>/dev/null
     fi
     # 仅清理仍指向本次停止目标的 PID 文件，避免覆盖并发启动的新实例。
-    [ "$(read_pid)" = "$pid" ] && rm -f "$PID_FILE"
+    [ "$(read_pid)" = "$pid" ] && { rm -f "$PID_FILE" "$START_FILE"; }
 }
 
 write_pid() {
-    printf '%s\n' "$$" > "$PID_FILE" 2>/dev/null || return 1
-    chmod 600 "$PID_FILE" 2>/dev/null
+    printf '%s\n' "$" > "$PID_FILE" 2>/dev/null || return 1
+    proc_start_time "$" > "$START_FILE.tmp" 2>/dev/null || :
+    [ ! -s "$START_FILE.tmp" ] || mv -f "$START_FILE.tmp" "$START_FILE"
+    chmod 600 "$PID_FILE" "$START_FILE" 2>/dev/null
     return 0
 }
 
