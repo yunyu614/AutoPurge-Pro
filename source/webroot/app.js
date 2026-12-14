@@ -316,7 +316,7 @@ async function scanApks() {
     const d = await scanCmd("apk /sdcard 500");
     STATE.apkItems = d.items || [];
     const valid = STATE.apkItems.filter((x) => x.zip_header_valid === true).length;
-    const budgetLimited = d.scanned_entries >= 100000 || Number(d.errors || 0) > 0;
+    const budgetLimited = d.scan_truncated === true;
     const listLimited = Number(d.total || 0) > STATE.apkItems.length;
     hint.textContent = "发现 " + Number(d.total || 0) + " 个文件；ZIP 文件头正常 " +
       valid + " 个" +
