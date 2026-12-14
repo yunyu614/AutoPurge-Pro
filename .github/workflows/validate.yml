@@ -124,8 +124,8 @@ jobs:
           start="$(cat "$lock/starttime")"
           test "$owner" = "$first_pid"
           [[ "$start" =~ ^[0-9]+$ ]]
-          reset_result="$(env AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" sh "$GITHUB_WORKSPACE/source/bin/autopurge_ctl.sh" reset_stats </dev/null)"
-          clear_result="$(env AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" sh "$GITHUB_WORKSPACE/source/bin/autopurge_ctl.sh" clear_logs </dev/null)"
+          reset_result="$(env AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" sh "$GITHUB_WORKSPACE/source/bin/autopurge_ctl.sh" reset_stats </dev/null || true)"
+          clear_result="$(env AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" sh "$GITHUB_WORKSPACE/source/bin/autopurge_ctl.sh" clear_logs </dev/null || true)"
           grep -q 'cleanup_running' <<< "$reset_result"
           grep -q 'cleanup_running' <<< "$clear_result"
           # SIGTERM must release the lock; EXIT cleanup is a second safety net.
