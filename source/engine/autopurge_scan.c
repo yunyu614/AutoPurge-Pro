@@ -807,10 +807,18 @@ static int is_exact_app_cache_path(const char *path) {
            exact_user_pkg_cache(path, "/data/user_de/");
 }
 
+static int exact_pkg_cache(const char *path, const char *root) {
+    size_t n = strlen(root);
+    if (strncmp(path, root, n) != 0) return 0;
+    const char *pkg = path + n;
+    const char *slash = strchr(pkg, '/');
+    return slash && slash != pkg && strcmp(slash, "/cache") == 0;
+}
+
 static int is_exact_shared_cache_path(const char *path) {
     return exact_shared_user_cache(path, "/data/media/") ||
            exact_shared_user_cache(path, "/storage/emulated/") ||
-           exact_user_pkg_cache(path, "/sdcard/Android/data/");
+           exact_pkg_cache(path, "/sdcard/Android/data/");
 }
 
 static int path_is_allowed(const char *path) {
