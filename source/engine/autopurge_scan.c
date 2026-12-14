@@ -1167,6 +1167,7 @@ static int cmd_storage(const char *root) {
 #define DUP_ENTRY_BUDGET 100000
 #define DUP_TIME_BUDGET_SECONDS 12
 #define DUP_HASH_BYTE_BUDGET (128ULL * 1024ULL * 1024ULL)
+#define DUP_COMPARE_BYTE_BUDGET (128ULL * 1024ULL * 1024ULL)
 #define DUP_MAX_FILES 10000
 #define DUP_MIN_BYTES (1024ULL * 1024ULL)
 
@@ -1183,6 +1184,7 @@ static int g_dup_count;
 static long g_dup_entries;
 static long g_dup_errors;
 static uint64_t g_dup_hash_bytes;
+static uint64_t g_dup_compare_bytes;
 static int g_dup_truncated;
 static time_t g_dup_started;
 
@@ -1274,8 +1276,15 @@ static int dup_files_equal(const char *a, const char *b) {
     unsigned char ba[32768], bb[32768];
     int equal = 1;
     for (;;) {
+        if (g_dup_compare_bytes >= DUP_COMPARE_BYTE_BUDGET ||
+            (g_dup_started && time(NULL) - g_dup_started >= DUP_TIME_BUDGET_SECONDS)) {
+            g_dup_truncated = 1;
+            equal = 0;
+            break;
+        }
         size_t na = fread(ba, 1, sizeof(ba), fa);
         size_t nb = fread(bb, 1, sizeof(bb), fb);
+        g_dup_compare_bytes += na;
         if (na != nb || memcmp(ba, bb, na) != 0) { equal = 0; break; }
         if (na == 0) {
             if (ferror(fa) || ferror(fb)) { g_dup_errors++; equal = 0; }
@@ -1298,6 +1307,7 @@ static int cmd_duplicates(const char *root, uint64_t min_size) {
     g_dup_entries = 0;
     g_dup_errors = 0;
     g_dup_hash_bytes = 0;
+    g_dup_compare_bytes = 0;
     g_dup_truncated = 0;
     g_dup_started = time(NULL);
     walk_duplicates(root, 0, min_size);
@@ -1319,9 +1329,10 @@ static int cmd_duplicates(const char *root, uint64_t min_size) {
 
     printf("{\"ok\":true,\"root\":");
     json_str(root);
-    printf(",\"min_size\":%llu,\"scanned_entries\":%ld,\"candidate_files\":%d,\"hashed_bytes\":%llu,\"truncated\":%s,\"errors\":%ld,\"groups\":[",
+    printf(",\"min_size\":%llu,\"scanned_entries\":%ld,\"candidate_files\":%d,\"hashed_bytes\":%llu,\"compared_bytes\":%llu,\"truncated\":%s,\"errors\":%ld,\"groups\":[",
         (unsigned long long)min_size, g_dup_entries, g_dup_count,
-        (unsigned long long)g_dup_hash_bytes, g_dup_truncated ? "true" : "false", g_dup_errors);
+        (unsigned long long)g_dup_hash_bytes, (unsigned long long)g_dup_compare_bytes,
+        g_dup_truncated ? "true" : "false", g_dup_errors);
 
     int first_group = 1;
     uint64_t duplicate_bytes = 0;
@@ -1340,6 +1351,7 @@ static int cmd_duplicates(const char *root, uint64_t min_size) {
                 matches[match_count++] = j;
                 other->emitted = 1;
             }
+            if (g_dup_truncated) break;
         }
         if (match_count < 2) continue;
         base->emitted = 1;
