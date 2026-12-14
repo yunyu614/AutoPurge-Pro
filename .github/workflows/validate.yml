@@ -203,12 +203,14 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
-          start = c.index("static int resolve_user_media_root")
-          end = c.index("static void usage(void)", start)
-          appsize = c[c.index("static int cmd_appsize", start):end]
-          assert "resolve_shared_scan_root(\"/sdcard\"" in c[start:c.index("static int cmd_duplicates", start)]
-          assert '"/data/media/%d"' in c[start:end]
-          assert '"/storage/emulated/%d"' in c[start:end]
+          helper_start = c.index("static int resolve_user_media_root")
+          helper_end = c.index("static int cmd_appsize", helper_start)
+          helper = c[helper_start:helper_end]
+          appsize_end = c.index("static void usage(void)", helper_end)
+          appsize = c[helper_end:appsize_end]
+          assert 'resolve_shared_scan_root("/sdcard"' in helper
+          assert '"/data/media/%d"' in helper
+          assert '"/storage/emulated/%d"' in helper
           assert "a->data_dir" in appsize
           assert "resolve_user_media_root(android_user" in appsize
           assert '"/sdcard/Android/data/' not in appsize
