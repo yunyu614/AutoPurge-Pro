@@ -1168,7 +1168,7 @@ static int cmd_storage(const char *root) {
 #define DUP_TIME_BUDGET_SECONDS 12
 #define DUP_HASH_BYTE_BUDGET (128ULL * 1024ULL * 1024ULL)
 #define DUP_COMPARE_BYTE_BUDGET (128ULL * 1024ULL * 1024ULL)
-#define DUP_MAX_FILES 10000
+#define DUP_MAX_FILES 4096
 #define DUP_MIN_BYTES (1024ULL * 1024ULL)
 
 typedef struct {
@@ -1243,7 +1243,7 @@ static int dup_hash_file(DupFile *it) {
     FILE *f = fopen(it->path, "rb");
     if (!f) { g_dup_errors++; return -1; }
     unsigned char buf[32768];
-    uint64_t h = 1469598103934665603ULL;
+    uint64_t h = 14695981039346656037ULL;
     size_t n;
     while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
         if (g_dup_hash_bytes + n > DUP_HASH_BYTE_BUDGET ||
