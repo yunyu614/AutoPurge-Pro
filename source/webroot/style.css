@@ -700,3 +700,112 @@ body {
 .mine-disclaimer { color:var(--text-2); font-size:12px; line-height:1.7; }
 .mine-disclaimer p { margin:9px 0 0; }
 @media (min-width:520px) { .mine-links { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+
+
+/* Final polish: My page hierarchy and APK selection controls */
+.mine-page { padding-bottom: 18px; }
+.mine-heading {
+  display:flex; align-items:center; justify-content:space-between; gap:14px;
+  padding:18px 17px 16px; margin:0 0 12px;
+  border-radius:20px; color:var(--text);
+  background:linear-gradient(135deg,var(--card),var(--card-2));
+  border:1px solid var(--line); box-shadow:var(--shadow);
+}
+.mine-heading h2 { margin:4px 0 3px; font-size:23px; line-height:1.2; letter-spacing:-.5px; }
+.mine-heading p { margin:0; color:var(--text-2); font-size:12px; }
+.mine-eyebrow { color:var(--accent); font-size:9px; font-weight:800; letter-spacing:1.5px; }
+.mine-heading-mark {
+  width:58px; height:58px; flex:0 0 58px; display:grid; place-items:center;
+  border-radius:19px; color:#fff; font-size:20px; font-weight:850;
+  background:linear-gradient(145deg,var(--accent),#8b78dc);
+  box-shadow:0 9px 22px color-mix(in srgb,var(--accent) 28%,transparent);
+}
+.mine-project-card {
+  padding:16px; margin-bottom:17px; border-radius:19px;
+  background:var(--card); border:1px solid var(--line); box-shadow:var(--shadow);
+}
+.mine-project-top { display:flex; align-items:center; gap:12px; min-width:0; }
+.mine-project-title { flex:1; min-width:0; }
+.mine-project-title h3 { margin:0 0 4px; font-size:17px; font-weight:750; }
+.mine-project-title p { margin:0; color:var(--text-2); font-size:11px; }
+.mine-version {
+  flex:0 0 auto; max-width:104px; padding:5px 8px; border-radius:9px;
+  color:var(--accent); background:var(--accent-soft); font-size:10px; font-weight:750;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.mine-project-meta {
+  display:grid; grid-template-columns:1fr 1fr; gap:10px;
+  margin-top:15px; padding:12px 0; border-top:1px solid var(--line);
+}
+.mine-project-meta div { display:flex; flex-direction:column; gap:5px; min-width:0; }
+.mine-project-meta span { color:var(--text-3); font-size:10px; }
+.mine-project-meta strong { color:var(--text); font-size:12px; overflow-wrap:anywhere; }
+.mine-links { display:grid; grid-template-columns:1fr; gap:8px; margin-top:2px; }
+.mine-link {
+  display:flex; justify-content:space-between; align-items:center; min-height:43px;
+  padding:0 13px; border:1px solid var(--line); border-radius:12px;
+  color:var(--text); background:var(--card-2); text-decoration:none;
+  font-size:12px; font-weight:650;
+}
+.mine-link b { font-size:15px; opacity:.7; }
+.mine-link.primary-link { color:#fff; border-color:transparent; background:var(--accent); }
+.mine-section-label {
+  margin:18px 3px 9px; color:var(--text-2); font-size:11px;
+  font-weight:750; letter-spacing:.4px;
+}
+.mine-shortcuts {
+  overflow:hidden; border-radius:17px; background:var(--card);
+  border:1px solid var(--line); box-shadow:var(--shadow);
+}
+.mine-shortcut {
+  display:flex; align-items:center; gap:11px; width:100%; min-height:66px;
+  padding:10px 13px; border:0; border-bottom:1px solid var(--line);
+  color:var(--text); background:transparent; text-align:left; font:inherit;
+}
+.mine-shortcut:last-child { border-bottom:0; }
+.mine-shortcut-icon {
+  width:34px; height:34px; flex:0 0 34px; display:grid; place-items:center;
+  border-radius:11px; color:var(--accent); background:var(--accent-soft); font-size:17px;
+}
+.mine-shortcut span:nth-child(2) { display:flex; flex:1; flex-direction:column; gap:4px; min-width:0; }
+.mine-shortcut strong { font-size:12px; font-weight:700; }
+.mine-shortcut small { color:var(--text-3); font-size:10px; }
+.mine-shortcut > b { color:var(--text-3); font-size:19px; font-weight:400; }
+.mine-disclaimer-card {
+  padding:15px; border-radius:17px; background:var(--card);
+  border:1px solid var(--line); box-shadow:var(--shadow);
+}
+.mine-disclaimer-title { display:flex; align-items:center; gap:9px; margin-bottom:10px; }
+.mine-disclaimer-title > span {
+  width:29px; height:29px; display:grid; place-items:center; border-radius:10px;
+  color:var(--accent); background:var(--accent-soft); font-weight:850;
+}
+.mine-disclaimer-title div { display:flex; flex-direction:column; gap:2px; }
+.mine-disclaimer-title strong { font-size:13px; }
+.mine-disclaimer-title small { color:var(--text-3); font-size:10px; }
+.mine-disclaimer-card p {
+  margin:9px 0 0; color:var(--text-2); font-size:11px; line-height:1.75;
+  overflow-wrap:anywhere;
+}
+.mine-footer { padding:15px 0 4px; color:var(--text-3); text-align:center; font-size:10px; }
+.apk-toolbar {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  flex-wrap:wrap; padding:9px 0 3px; border-top:1px solid var(--line);
+}
+.apk-toolbar .head-tools { flex-wrap:wrap; }
+.apk-pick-row { align-items:center; gap:9px; }
+.apk-pick-row .row-text { min-width:0; flex:1; }
+.apk-pick-row .row-text p { overflow-wrap:anywhere; word-break:break-word; }
+.apk-pick-row > strong { flex:0 0 auto; white-space:nowrap; }
+.btn.danger { color:#fff; border-color:transparent; background:var(--danger, #c64d55); }
+@media (min-width:520px) {
+  .mine-links { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media (max-width:380px) {
+  .mine-heading { padding:15px 13px; }
+  .mine-heading h2 { font-size:21px; }
+  .mine-heading-mark { width:49px; height:49px; flex-basis:49px; border-radius:16px; }
+  .mine-project-card { padding:13px; }
+  .mine-version { max-width:78px; font-size:9px; }
+  .apk-toolbar { align-items:flex-start; }
+}
