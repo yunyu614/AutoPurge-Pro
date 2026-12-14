@@ -71,6 +71,7 @@ const STATE = {
   selected: new Set(),
   apkItems: [],
   filePicked: new Set(),
+  fileScanIncomplete: false,
   fileTopItems: [],
   rules: { type: "blacklist", lines: [] },
   logCategory: "clean",
@@ -364,6 +365,7 @@ async function scanFiles() {
     const top = d.top_files || [];
     STATE.fileTopItems = top;
     STATE.filePicked = new Set();
+    STATE.fileScanIncomplete = d.truncated === true || Number(d.errors || 0) > 0;
     const deleteBtn = document.getElementById("btnDeleteFiles");
     if (deleteBtn) deleteBtn.disabled = true;
     document.getElementById("fileTopCount").textContent = top.length;
@@ -408,6 +410,7 @@ function toggleFilePick(index, on) {
 
 async function deleteSelectedFiles() {
   const paths = [...STATE.filePicked];
+  if (STATE.fileScanIncomplete) { toast("文件扫描不完整或存在读取异常，已阻止删除；请重新扫描并确认完整结果"); return; }
   if (!paths.length) { toast("请先勾选允许手动删除的文件"); return; }
   if (!confirm(`永久删除已选中的 ${paths.length} 个文件？此操作不可撤销。`)) return;
   const btn = document.getElementById("btnDeleteFiles");
@@ -642,6 +645,7 @@ function toggleCorpse(path, on) {
 }
 
 async function cleanCorpse() {
+  if (STATE.corpseTruncated || STATE.corpseErrors > 0) { toast("卸载残留扫描不完整或存在读取异常，已阻止清理；请重新扫描"); return; }
   if (!STATE.corpsePicked.size) { toast("没有选中残留"); return; }
   if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？将清空所选目录内容并保留目录本身，不动其他路径。`)) return;
   const paths = [...STATE.corpsePicked].filter((p) =>
@@ -664,6 +668,7 @@ async function cleanCorpse() {
           const c = await scanCmd("corpse");
           STATE.corpse = (c && c.candidates) || [];
           STATE.corpseTruncated = c && c.truncated === true;
+          STATE.corpseErrors = Number(c && c.errors || 0);
           STATE.corpsePicked = new Set();
           renderCorpseList();
         } else toast("清理仍在后台执行，列表暂未刷新");
