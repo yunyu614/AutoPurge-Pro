@@ -356,7 +356,7 @@ static int cmd_corpse(void) {
        因此优先使用可直接访问的 /data/media/0。 */
     char shared_root[PATH_LEN];
     if (resolve_shared_scan_root("/sdcard", shared_root, sizeof(shared_root)) != 0) {
-        fprintf(stderr, "ERR inaccessible shared-storage root for residue scan: %s\\n",
+        fprintf(stderr, "ERR inaccessible shared-storage root for residue scan: %s\n",
             strerror(errno));
         return 1;
     }
