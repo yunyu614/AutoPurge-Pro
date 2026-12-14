@@ -88,7 +88,7 @@ ask_feature() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v4.5.4"
+    ui_print "   AutoPurge Pro v5.0.0-dev"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
     ui_print " - 新增: 独立扫描引擎，自动发现应用与缓存"
