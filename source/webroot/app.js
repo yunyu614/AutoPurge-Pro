@@ -612,7 +612,7 @@ function renderCorpseList() {
       : STATE.corpse.length;
   const total = STATE.corpse.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("sumCorpse").textContent = fmt(total);
-  document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0;
+  document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0 || STATE.corpseTruncated || STATE.corpseErrors > 0;
   if (!STATE.corpse.length) {
     box.innerHTML = STATE.corpseErrors
       ? '<div class="empty">残留目录读取不完整，请检查 Root 权限或存储访问权限</div>'
@@ -629,7 +629,7 @@ function renderCorpseList() {
     const big = String(it.risk) === "L4";
     return `
       <div class="app-row ${on ? "picked" : ""} ${big ? "warn-row" : ""}" data-path="${esc(it.path)}">
-        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${eligible ? "" : "disabled"} onchange="toggleCorpse('${esc(it.path)}', this.checked)" /></label>
+        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${eligible && !STATE.corpseTruncated && STATE.corpseErrors === 0 ? "" : "disabled"} onchange="toggleCorpse('${esc(it.path)}', this.checked)" /></label>
         <div class="app-icon" style="--icon-bg:${big ? "var(--red)" : ic.color}">${esc(ic.ch)}</div>
         <div class="app-meta">
           <div class="app-name">${esc(appName(pkg))}${big ? ' <span class="tag l3">大目录</span>' : ""}</div>
@@ -641,11 +641,12 @@ function renderCorpseList() {
 }
 
 function toggleCorpse(path, on) {
+  if (STATE.corpseTruncated || STATE.corpseErrors > 0) return;
   if (on && !STATE.corpse.some((x) => x.path === path && (x.cleanup_allowed === true || x.manual_confirm_only === true))) return;
   if (on) STATE.corpsePicked.add(path); else STATE.corpsePicked.delete(path);
   const row = document.querySelector(`.app-row[data-path="${CSS.escape(path)}"]`);
   if (row) row.classList.toggle("picked", on);
-  document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0;
+  document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0 || STATE.corpseTruncated || STATE.corpseErrors > 0;
 }
 
 async function cleanCorpse() {
