@@ -16,7 +16,6 @@ tags:
 authors:
   - name: liancan
     url: https://github.com/yunyu614
-license: GPL-3.0
 compatibility:
   androidMinApi: 26
   architectures:
