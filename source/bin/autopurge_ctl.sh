@@ -392,7 +392,7 @@ clean_apk_packages() {
     }
 
     now_str=$(date '+%Y-%m-%d %H:%M:%S')
-    find "$download_path" -maxdepth 2 -type f \\( -iname "*.apk" -o -iname "*.xapk" -o -iname "*.apks" -o -iname "*.apkm" \\) -print 2>/dev/null |
+    find "$download_path" -maxdepth 2 -type f \( -iname "*.apk" -o -iname "*.xapk" -o -iname "*.apks" -o -iname "*.apkm" \) -print 2>/dev/null |
     while IFS= read -r apk; do
         [ -f "$apk" ] && [ ! -L "$apk" ] || continue
         case "$apk" in "$download_path"/*) ;; *) continue ;; esac
