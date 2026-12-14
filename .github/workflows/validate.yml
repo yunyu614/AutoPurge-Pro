@@ -254,6 +254,7 @@ jobs:
           assert 'if (STATE.corpseTruncated || STATE.corpseErrors > 0)' in js
           assert 'STATE.corpseErrors = Number(c && c.errors || 0);' in js
           assert 'if (STATE.fileScanIncomplete || !item || !isSelectableStorageFile(item.path)) return;' in js
+          assert 'STATE.fileScanIncomplete ? "disabled" : ""' in js, "incomplete storage scans must visibly disable file selection"
           assert 'STATE.cacheErrors = Number(d.errors || 0);' in js
           assert 'full.truncated === true || Number(full.errors || 0) > 0' in js
           print("Incomplete-scan destructive guards, cache error handling and Android secondary-process matching passed")
