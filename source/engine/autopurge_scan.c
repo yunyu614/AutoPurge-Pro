@@ -1296,13 +1296,23 @@ static int dup_files_equal(const char *a, const char *b) {
     return equal;
 }
 
+static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap) {
+    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..")) return -1;
+    if (!realpath(root, resolved) || strlen(resolved) >= cap) return -1;
+    if (strcmp(resolved, "/storage/emulated/0") != 0 &&
+        strcmp(resolved, "/data/media/0") != 0) return -1;
+    struct stat st;
+    return stat(resolved, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
+}
+
 static int cmd_duplicates(const char *root, uint64_t min_size) {
-    struct stat root_st;
-    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..") ||
-        lstat(root, &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
-        fprintf(stderr, "ERR invalid scan root\n");
+    char resolved[PATH_LEN];
+    if (resolve_shared_scan_root(root, resolved, sizeof(resolved)) != 0) {
+        fprintf(stderr, "ERR invalid or inaccessible shared-storage root: %s (%s)\n",
+            root ? root : "(null)", strerror(errno));
         return 1;
     }
+    root = resolved;
     g_dup_count = 0;
     g_dup_entries = 0;
     g_dup_errors = 0;
@@ -1455,12 +1465,13 @@ static void walk_apk(const char *path, int depth, int limit) {
 }
 
 static int cmd_apk(const char *root, int limit) {
-    struct stat root_st;
-    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..") ||
-        lstat(root, &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
-        fprintf(stderr, "ERR invalid scan root\n");
+    char resolved[PATH_LEN];
+    if (resolve_shared_scan_root(root, resolved, sizeof(resolved)) != 0) {
+        fprintf(stderr, "ERR invalid or inaccessible shared-storage root: %s (%s)\n",
+            root ? root : "(null)", strerror(errno));
         return 1;
     }
+    root = resolved;
     if (limit < 1 || limit > APK_MAX) limit = APK_MAX;
     g_apk_count = 0;
     g_apk_total = 0;
