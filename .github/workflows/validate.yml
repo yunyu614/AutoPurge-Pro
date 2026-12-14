@@ -90,6 +90,9 @@ jobs:
           manifest: module.yaml
           dry-run: true
 
+      - name: Compile native scanner on host for source validation
+        run: cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
+
       - name: Check WebUI JavaScript syntax
         run: node --check source/webroot/app.js
 
@@ -99,6 +102,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Install Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: 27.2.12479018
+
+      - name: Rebuild ARM64 Android scanner from audited source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$ndk/aarch64-linux-android23-clang" -static -O2 -Wall \
+            -o source/engine/autopurge_scan source/engine/autopurge_scan.c
+          file source/engine/autopurge_scan
 
       - name: Build installable module ZIP
         id: package
