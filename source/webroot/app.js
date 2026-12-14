@@ -168,9 +168,12 @@ function iconOf(pkg) {
 
 /* ---------- 导航 ---------- */
 function switchPage(id) {
+  const tabForPage = { overview: "overview", clean: "clean", files: "files",
+    mine: "mine", rules: "mine", settings: "mine", logs: "mine" };
   document.querySelectorAll(".page").forEach((e) => e.classList.remove("active"));
   document.querySelectorAll(".tab").forEach((e) => e.classList.remove("active"));
-  const p = document.getElementById(`page-${id}`), t = document.getElementById(`tab-${id}`);
+  const p = document.getElementById(`page-${id}`);
+  const t = document.getElementById("tab-" + (tabForPage[id] || "mine"));
   if (p) p.classList.add("active");
   if (t) t.classList.add("active");
   if (id === "overview") refreshOverview();
@@ -296,6 +299,39 @@ async function scanCmd(arg) {
   return d;
 }
 
+/* ---------- 文件空间分析（只读） ---------- */
+async function scanFiles() {
+  const btn = document.getElementById("btnScanFiles");
+  const hint = document.getElementById("fileScanHint");
+  if (!Bridge.ready) { toast("未连接 Root"); return; }
+  btn.disabled = true;
+  hint.textContent = "正在分析共享存储…";
+  try {
+    const d = await scanCmd("storage /sdcard");
+    document.getElementById("fileCount").textContent = Number(d.files || 0).toLocaleString();
+    document.getElementById("fileBytes").textContent = fmt(d.total_bytes || 0);
+    const top = d.top_files || [];
+    document.getElementById("fileTopCount").textContent = top.length;
+    const typeNames = { image: "图片", video: "视频", audio: "音频", archive: "压缩包",
+      apk: "安装包", doc: "文档", other: "其他", unknown: "未知" };
+    document.getElementById("fileTypes").innerHTML = (d.types || []).map((x) =>
+      '<div class="row-item"><div class="row-text"><h4>' + esc(typeNames[x.type] || x.type) +
+      '</h4><p>' + Number(x.files || 0).toLocaleString() + ' 个文件</p></div><strong>' +
+      fmt(x.bytes || 0) + '</strong></div>').join("") || '<div class="empty">没有可统计的文件</div>';
+    document.getElementById("fileTopList").innerHTML = top.map((x) =>
+      '<div class="row-item"><div class="row-text"><h4>' +
+      esc(String(x.path).split("/").pop()) + '</h4><p>' + esc(x.path) +
+      '</p></div><strong>' + fmt(x.size || 0) + '</strong></div>').join("") ||
+      '<div class="empty">没有大文件记录</div>';
+    hint.textContent = "扫描完成 · " + Number(d.files || 0).toLocaleString() +
+      " 个文件 · 总占用 " + fmt(d.total_bytes || 0);
+  } catch (e) {
+    hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ---------- 应用缓存（分页） ---------- */
 async function resetCacheList() {
   STATE.cache = [];
@@ -307,7 +343,8 @@ async function resetCacheList() {
   const items = (d.items || []);
   STATE.cache.push(...items);
   STATE.cacheShown = items.length;
-  STATE.selected = new Set(items.map((x) => x.package));
+  /* Scan results are deliberately not preselected for destructive actions. */
+  STATE.selected = new Set();
   STATE.cacheHasMore = STATE.cacheShown < STATE.cacheMatched;
   renderCacheList();
 }
@@ -320,7 +357,7 @@ async function loadMoreCache() {
     const items = (d.items || []);
     STATE.cache.push(...items);
     STATE.cacheShown += items.length;
-    items.forEach((x) => STATE.selected.add(x.package));
+    /* Newly paginated results also require explicit selection. */
     STATE.cacheHasMore = STATE.cacheShown < STATE.cacheMatched;
     renderCacheList();
     if (!items.length) toast("没有更多了");
@@ -427,13 +464,14 @@ function renderCorpseList() {
   document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0;
   if (!STATE.corpse.length) { box.innerHTML = '<div class="empty">没有发现卸载残留</div>'; return; }
   box.innerHTML = STATE.corpse.map((it) => {
+    const eligible = it.cleanup_allowed === true;
     const on = STATE.corpsePicked.has(it.path);
     const pkg = String(it.path).split("/").pop();
     const ic = iconOf(pkg);
     const big = String(it.risk) === "L4";
     return `
       <div class="app-row ${on ? "picked" : ""} ${big ? "warn-row" : ""}" data-path="${esc(it.path)}">
-        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} onchange="toggleCorpse('${esc(it.path)}', this.checked)" /></label>
+        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${eligible ? "" : "disabled"} onchange="toggleCorpse('${esc(it.path)}', this.checked)" /></label>
         <div class="app-icon" style="--icon-bg:${big ? "var(--red)" : ic.color}">${esc(ic.ch)}</div>
         <div class="app-meta">
           <div class="app-name">${esc(appName(pkg))}${big ? ' <span class="tag l3">大目录</span>' : ""}</div>
@@ -445,6 +483,7 @@ function renderCorpseList() {
 }
 
 function toggleCorpse(path, on) {
+  if (on && !STATE.corpse.some((x) => x.path === path && x.cleanup_allowed === true)) return;
   if (on) STATE.corpsePicked.add(path); else STATE.corpsePicked.delete(path);
   const row = document.querySelector(`.app-row[data-path="${CSS.escape(path)}"]`);
   if (row) row.classList.toggle("picked", on);
@@ -454,7 +493,9 @@ function toggleCorpse(path, on) {
 async function cleanCorpse() {
   if (!STATE.corpsePicked.size) { toast("没有选中残留"); return; }
   if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？只删除这些目录，不动其他文件。`)) return;
-  const paths = [...STATE.corpsePicked];
+  const paths = [...STATE.corpsePicked].filter((p) =>
+    STATE.corpse.some((x) => x.path === p && x.cleanup_allowed === true));
+  if (!paths.length) { toast("这些残留仅供识别，当前未达到安全清理条件"); return; }
   const btn = document.getElementById("btnCleanCorpse");
   btn.disabled = true;
   try {
@@ -516,9 +557,14 @@ async function loadAppSize() {
  * 长命令上。状态写进临时文件，调用方延迟刷新即可看到结果。
  */
 async function runCleaner(paths) {
-  const script = paths.map((p) => `printf '%s\\n' "${String(p).replace(/"/g, "")}"`).join("; ");
-  const out = "/data/local/tmp/ap_clean_last.json";
-  const cmd = `rm -f ${out}; { ${script}; } | nohup ${SHELL} "${CTL_SCRIPT}" clean_scan apply > ${out} 2>&1 &`;
+  /* Paths are transported as base64 data, never interpolated as shell syntax. */
+  const script = paths.map((p) => {
+    const encoded = btoa(unescape(encodeURIComponent(String(p))));
+    return "printf '%s' '" + encoded + "' | base64 -d; printf '\\n'";
+  }).join("; ");
+  const out = "/data/local/tmp/ap_clean_" + Date.now() + ".json";
+  const cmd = "umask 077; rm -f '" + out + "'; { " + script + "; } | nohup " +
+    SHELL + " \"" + CTL_SCRIPT + "\" clean_scan apply > '" + out + "' 2>&1 &";
   await execCmd(cmd, 8000);
   return { background: true, out };
 }
