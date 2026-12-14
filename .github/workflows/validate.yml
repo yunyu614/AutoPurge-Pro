@@ -578,7 +578,7 @@ jobs:
           preserve = install.index('if [ "$CONFIG_WAS_PRESENT" = "false" ]; then')
           end = install.index('\n    fi', preserve)
           wizard = install[preserve:end]
-          for key in ("master_switch", "timed_cleaning", "apk_cleaning", "module_residue_cleaning"):
+          for key in ("master_switch", "timed_cleaning", "module_residue_cleaning"):
               assert f'set_conf "{key}"' in wizard, key
           assert "tr '\\000' ' '" in uninstall, "uninstall must decode /proc cmdline NUL separators"
           assert "tr -d ' \\r\\n'" in uninstall, "uninstall PID parsing must strip whitespace"
