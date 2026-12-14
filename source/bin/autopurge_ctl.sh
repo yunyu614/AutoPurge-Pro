@@ -104,7 +104,7 @@ set_conf_val() {
     # $1=key $2=value $3=file；仅允许白名单键和值，临时文件替换避免半写入。
     local key="$1" value="$2" file="$3" tmp
     case "$key" in
-        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning)
+        master_switch|timed_cleaning|mt_cleaning|log_cleaning|module_residue_cleaning|blacklist_cleaning)
             case "$value" in true|false) ;; *) return 1 ;; esac
             ;;
         log_purge_size)
@@ -321,7 +321,6 @@ timed_cleaning=true
 mt_cleaning=true
 log_cleaning=true
 log_purge_size=2M
-apk_cleaning=true
 module_residue_cleaning=true
 blacklist_cleaning=true
 EOF_MAINCONF
@@ -392,43 +391,6 @@ sync_module_prop() {
 }
 
 # ---------------------------------------------------------------- 清理 helpers
-
-clean_apk_packages() {
-    local sw now_str p download_path storage_root
-    sw=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "false")
-    [ "$sw" = "true" ] || return 0
-
-    # 仅清理用户明确配置的下载目录；不扫描其他应用私有缓存/数据目录。
-    storage_root=$(get_path_val storage_root "/storage/emulated/0")
-    [ -d "$storage_root" ] || storage_root="/sdcard"
-    if is_protected_system_path "$storage_root"; then
-        log_event "$CLEAR_LOG" "[APK清理] 跳过受保护的存储根目录: $storage_root"
-        return 0
-    fi
-    download_path=$(get_path_val download "$storage_root/Download")
-    if ! path_is_child_of "$download_path" "$storage_root" || path_has_symlink_component "$download_path" "$storage_root"; then
-        log_event "$CLEAR_LOG" "[APK清理] 跳过不在存储根目录内的下载路径: $download_path"
-        return 0
-    fi
-    [ -d "$download_path" ] || return 0
-    [ ! -L "$download_path" ] || {
-        log_event "$CLEAR_LOG" "[APK清理] 跳过符号链接目录: $download_path"
-        return 0
-    }
-
-    now_str=$(date '+%Y-%m-%d %H:%M:%S')
-    find "$download_path" -maxdepth 2 -type f \( -iname "*.apk" -o -iname "*.xapk" -o -iname "*.apks" -o -iname "*.apkm" \) -print 2>/dev/null |
-    while IFS= read -r apk; do
-        [ -f "$apk" ] && [ ! -L "$apk" ] || continue
-        case "$apk" in "$download_path"/*) ;; *) continue ;; esac
-        path_has_symlink_component "$apk" "$storage_root" && continue
-        if rm -f "$apk" 2>/dev/null; then
-            printf '%s %s\n' "$now_str" "[APK清理] 删除安装包: $apk" >> "$CLEAR_LOG"
-            printf '%s | APK清理 | %s\n' "$now_str" "$apk" >> "$HISTORY_LOG"
-        fi
-    done
-}
-
 
 clean_module_residues() {
     local sw now_str stale
@@ -565,7 +527,6 @@ do_cleanup() {
         fi
     fi
 
-    clean_apk_packages
     clean_module_residues
 
     local after_dirs after_files
