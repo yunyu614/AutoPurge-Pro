@@ -350,6 +350,42 @@ jobs:
           print("recursive scan entry budget passed")
           PY
 
+      - name: Test upgrade preservation and uninstall safety
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          install = Path("source/install.sh").read_text(encoding="utf-8")
+          uninstall = Path("source/uninstall.sh").read_text(encoding="utf-8")
+          interval = Path("source/bin/interval_daemon.sh").read_text(encoding="utf-8")
+          assert 'CONFIG_WAS_PRESENT=true' in install
+          preserve = install.index('if [ "$CONFIG_WAS_PRESENT" = "false" ]; then')
+          end = install.index('\n    fi', preserve)
+          wizard = install[preserve:end]
+          for key in ("master_switch", "timed_cleaning", "apk_cleaning", "module_residue_cleaning"):
+              assert f'set_conf "{key}"' in wizard, key
+          assert "tr '\\000' ' '" in uninstall, "uninstall must decode /proc cmdline NUL separators"
+          assert "tr -d ' \\r\\n'" in uninstall, "uninstall PID parsing must strip whitespace"
+          assert 'START_FILE="$MODDIR/interval.starttime"' in interval
+          assert 'proc_start_time' in interval and 'starttime' in interval
+          print("upgrade preservation and process identity guards passed")
+          PY
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/config/.cleanup-task.lock"
+          printf 'master_switch=false\napk_cleaning=true\n' > "$tmp/config/配置.conf"
+          printf 'user-rule-keep\n' > "$tmp/config/名单配置.conf"
+          printf '999999999\n' > "$tmp/config/.cleanup-task.lock/pid"
+          printf 'running\n' > "$tmp/config/Cleanup.state"
+          AUTOPURGE_CONFIG_DIR="$tmp/config" sh source/uninstall.sh
+          test -f "$tmp/config/配置.conf"
+          test -f "$tmp/config/名单配置.conf"
+          test ! -e "$tmp/config/.cleanup-task.lock"
+          test ! -e "$tmp/config/Cleanup.state"
+          grep -q 'apk_cleaning=true' "$tmp/config/配置.conf"
+          echo "uninstall preserves user configuration and removes orphan bookkeeping"
+      
       - name: Check WebUI JavaScript syntax
         run: node --check source/webroot/app.js
 
