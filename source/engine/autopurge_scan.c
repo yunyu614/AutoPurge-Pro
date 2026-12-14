@@ -32,12 +32,12 @@
 #define MAX_APPS 4096
 #define PKG_LEN 160
 #define PATH_LEN 512
-#define VERSION "4.5.3"
+#define VERSION "4.5.4"
 
 typedef struct {
     char pkg[PKG_LEN];
     int uid;
-    int user_id;
+    int debug_flag;
     char data_dir[PATH_LEN];
 } App;
 
@@ -129,7 +129,7 @@ static int load_packages(void) {
         App *a = &g_apps[g_app_count];
         snprintf(a->pkg, sizeof(a->pkg), "%s", tok[0]);
         a->uid = atoi(tok[1]);
-        a->user_id = atoi(tok[2]);
+        a->debug_flag = atoi(tok[2]);
         snprintf(a->data_dir, sizeof(a->data_dir), "%s", tok[3]);
         g_app_count++;
     }
@@ -157,7 +157,7 @@ static int cmd_apps(int count_only) {
         App *a = &g_apps[i];
         printf("{\"package\":");
         json_str(a->pkg);
-        printf(",\"uid\":%d,\"user_id\":%d,\"data_dir\":", a->uid, a->user_id);
+        printf(",\"uid\":%d,\"debuggable\":%s,\"data_dir\":", a->uid, a->debug_flag ? "true" : "false");
         json_str(a->data_dir);
         printf("}");
     }
