@@ -416,6 +416,7 @@ jobs:
           install = Path("source/install.sh").read_text(encoding="utf-8")
           uninstall = Path("source/uninstall.sh").read_text(encoding="utf-8")
           interval = Path("source/bin/interval_daemon.sh").read_text(encoding="utf-8")
+          timing = Path("source/Configuration_File/自定义定时设置/Timing_Settings.sh").read_text(encoding="utf-8")
           assert 'CONFIG_WAS_PRESENT=true' in install
           preserve = install.index('if [ "$CONFIG_WAS_PRESENT" = "false" ]; then')
           end = install.index('\n    fi', preserve)
