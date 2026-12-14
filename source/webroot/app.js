@@ -396,7 +396,9 @@ async function scanDuplicates() {
     hint.textContent = "发现 " + groups.length + " 组重复文件 · " +
       Number(d.duplicate_file_count || 0) + " 个文件 · 理论可回收 " +
       fmt(d.duplicate_bytes_reclaimable || 0) +
-      (d.truncated ? " · 已达到扫描/哈希预算，结果不完整" : " · 扫描完整") +
+      (d.truncated ? " · 已达到扫描/哈希/核验预算，结果不完整" : " · 扫描完整") +
+      " · 哈希读取 " + fmt(d.hashed_bytes || 0) +
+      " · 内容核验 " + fmt(d.compared_bytes || 0) +
       (Number(d.errors || 0) ? " · 读取异常 " + Number(d.errors) + " 处" : "");
   } catch (e) {
     hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
