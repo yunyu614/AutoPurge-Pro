@@ -546,22 +546,26 @@ async function cleanCorpse() {
     const job = await runCleaner(paths);
     toast("已开始清理残留目录，完成后自动刷新");
     (async () => {
-      const res = await waitCleanerResult(job.out);
-      if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
-      else if (res && res.ok === true) {
-        toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
-        const c = await scanCmd("corpse");
-        STATE.corpse = (c && c.candidates) || [];
-        STATE.corpseTruncated = c && c.truncated === true;
-        STATE.corpsePicked = new Set();
-        renderCorpseList();
-      } else toast("清理仍在后台执行，列表暂未刷新");
-      btn.disabled = false;
+      try {
+        const res = await waitCleanerResult(job.out);
+        if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+        else if (res && res.ok === true) {
+          toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
+          const c = await scanCmd("corpse");
+          STATE.corpse = (c && c.candidates) || [];
+          STATE.corpseTruncated = c && c.truncated === true;
+          STATE.corpsePicked = new Set();
+          renderCorpseList();
+        } else toast("清理仍在后台执行，列表暂未刷新");
+      } catch (e) {
+        toast(`清理状态读取失败：${String(e.message || e).slice(0, 45)}`);
+      } finally {
+        btn.disabled = false;
+      }
     })();
   } catch (e) {
-    toast(String(e.message || e).slice(0, 60));
-  } finally {
     btn.disabled = false;
+    toast(String(e.message || e).slice(0, 60));
   }
 }
 
@@ -696,20 +700,24 @@ async function cleanSystem() {
     const job = await runCleaner(paths);
     toast("已开始清理系统垃圾，完成后自动刷新");
     (async () => {
-      const res = await waitCleanerResult(job.out);
-      if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
-      else if (res && res.ok === true) {
-        toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
-        const sys = await scanCmd("system");
-        STATE.system = (sys && sys.items) || [];
-        renderSystemList();
-      } else toast("清理仍在后台执行，列表暂未刷新");
-      btn.disabled = false;
+      try {
+        const res = await waitCleanerResult(job.out);
+        if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+        else if (res && res.ok === true) {
+          toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
+          const sys = await scanCmd("system");
+          STATE.system = (sys && sys.items) || [];
+          renderSystemList();
+        } else toast("清理仍在后台执行，列表暂未刷新");
+      } catch (e) {
+        toast(`清理状态读取失败：${String(e.message || e).slice(0, 45)}`);
+      } finally {
+        btn.disabled = false;
+      }
     })();
   } catch (e) {
-    toast(String(e.message || e).slice(0, 60));
-  } finally {
     btn.disabled = false;
+    toast(String(e.message || e).slice(0, 60));
   }
 }
 
