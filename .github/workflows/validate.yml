@@ -77,6 +77,8 @@ jobs:
 
           # Preview remains read-only and limited to module-owned backup files.
           printf 'module-backup' > "$tmp/module/sample.bak"
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \\
+            sh source/bin/autopurge_ctl.sh set_config module_residue_cleaning true > /dev/null
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh preview_cleanup > "$tmp/preview.json"
           python3 - "$tmp/preview.json" "$tmp/module/sample.bak" <<'PY'
