@@ -235,7 +235,10 @@ jobs:
           assert 'if (STATE.fileScanIncomplete) { toast("文件扫描不完整或存在读取异常' in js
           assert 'if (STATE.corpseTruncated || STATE.corpseErrors > 0)' in js
           assert 'STATE.corpseErrors = Number(c && c.errors || 0);' in js
-          print("Incomplete-scan destructive guards and Android secondary-process matching passed")
+          assert 'if (STATE.fileScanIncomplete || !item || !isSelectableStorageFile(item.path)) return;' in js
+          assert 'STATE.cacheErrors = Number(d.errors || 0);' in js
+          assert 'full.truncated === true || Number(full.errors || 0) > 0' in js
+          print("Incomplete-scan destructive guards, cache error handling and Android secondary-process matching passed")
           PY
 
       - name: Test read-only APK archive discovery
