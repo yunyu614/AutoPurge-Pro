@@ -1336,16 +1336,24 @@ static int dup_files_equal(const char *a, const char *b) {
 }
 
 static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap) {
-    if (!root || (strcmp(root, "/sdcard") != 0 &&
-        strcmp(root, "/storage/emulated/0") != 0 &&
-        strcmp(root, "/data/media/0") != 0)) return -1;
-    /* /sdcard 与 /storage/emulated/0 在部分 ROM 上经过 FUSE；
-       Root 扫描直接访问底层共享存储目录，避免 FUSE 返回 EACCES。 */
-    const char *physical = "/data/media/0";
+    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..")) return -1;
+    if (strcmp(root, "/sdcard") == 0 ||
+        strcmp(root, "/storage/emulated/0") == 0 ||
+        strcmp(root, "/data/media/0") == 0) {
+        /* /sdcard 与 /storage/emulated/0 在部分 ROM 上经过 FUSE；
+           Root 扫描直接访问底层共享存储目录，避免 FUSE 返回 EACCES。 */
+        const char *physical = "/data/media/0";
+        struct stat st;
+        if (stat(physical, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+        if (strlen(physical) + 1 > cap) return -1;
+        snprintf(resolved, cap, "%s", physical);
+        return 0;
+    }
+    /* 非生产路径仅用于隔离测试夹具；拒绝软链接根目录。 */
     struct stat st;
-    if (stat(physical, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
-    if (strlen(physical) + 1 > cap) return -1;
-    snprintf(resolved, cap, "%s", physical);
+    if (lstat(root, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+    if (strlen(root) + 1 > cap) return -1;
+    snprintf(resolved, cap, "%s", root);
     return 0;
 }
 
