@@ -15,6 +15,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      - name: Install Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install pinned Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - name: Rebuild ARM64 Android scanner from audited source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$ndk/aarch64-linux-android23-clang" -static -O2 -Wall \
+            -o source/engine/autopurge_scan source/engine/autopurge_scan.c
+          file source/engine/autopurge_scan
+
       - name: Publish validated immutable KernelSU module release
         uses: KernelSU-Modules/tools/actions/module-release@e72995777c079c0bb32c49cd6fccd2773ebb0987
         with:
