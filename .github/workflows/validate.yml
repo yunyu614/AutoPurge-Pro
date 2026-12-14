@@ -309,6 +309,47 @@ jobs:
           print("bounded storage scan and symlink tests passed")
           PY
 
+      - name: Test read-only duplicate file discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          outside="$(mktemp -d)"
+          trap 'rm -rf "$root" "$outside"' EXIT
+          mkdir -p "$root/docs" "$root/Android/data/com.example/cache"
+          python3 - "$root" "$outside" <<'PY'
+          import os, sys
+          root, outside = sys.argv[1:]
+          payload = (b"duplicate-content-" * 80000)[:1400000]
+          for name in ("docs/a.bin", "docs/copy.bin"):
+              path = os.path.join(root, name)
+              with open(path, "wb") as f:
+                  f.write(payload)
+          with open(os.path.join(root, "docs/different.bin"), "wb") as f:
+              f.write(b"X" * len(payload))
+          with open(os.path.join(root, "docs/small.bin"), "wb") as f:
+              f.write(b"tiny")
+          with open(os.path.join(root, "Android/data/com.example/cache/hidden.bin"), "wb") as f:
+              f.write(payload)
+          with open(os.path.join(outside, "outside.bin"), "wb") as f:
+              f.write(payload)
+          PY
+          ln -s "$outside" "$root/docs/linked"
+          /tmp/autopurge_scan_check duplicates "$root" > /tmp/autopurge-duplicates.json
+          python3 - /tmp/autopurge-duplicates.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["ok"] is True, result
+          assert result["truncated"] is False, result
+          assert result["duplicate_file_count"] == 2, result
+          assert result["duplicate_bytes_reclaimable"] == 1400000, result
+          assert len(result["groups"]) == 1, result
+          paths = {item["path"] for item in result["groups"][0]["files"]}
+          assert len(paths) == 2, paths
+          assert all("/Android/data/" not in p and "/linked/" not in p for p in paths), paths
+          print("read-only duplicate discovery and symlink boundary tests passed")
+          PY
+
       - name: Test bounded APK archive discovery and symlink safety
         shell: bash
         run: |
