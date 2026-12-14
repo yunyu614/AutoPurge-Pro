@@ -481,7 +481,7 @@ acquire_clean_lock() {
     local owner stale_dir
     if mkdir "$CLEAN_LOCK" 2>/dev/null; then
         write_clean_lock_owner || {
-            rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" "$CLEAN_LOCK/owner.tmp.$" 2>/dev/null
+            rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" "$CLEAN_LOCK/owner.tmp.$$" 2>/dev/null
             rmdir "$CLEAN_LOCK" 2>/dev/null
             return 1
         }
