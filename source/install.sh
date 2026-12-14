@@ -135,7 +135,10 @@ on_install() {
     ui_print "  向导完成，后续可在 WebUI 概览页随时调整"
     ui_print ""
 
-    if [ ! -f "$TARGET_DIR/配置.conf" ]; then
+    CONFIG_WAS_PRESENT=false
+    if [ -f "$TARGET_DIR/配置.conf" ]; then
+        CONFIG_WAS_PRESENT=true
+    else
         cp -f "$MODPATH/Configuration_File/配置.conf" "$TARGET_DIR/配置.conf"
     fi
 
@@ -147,10 +150,13 @@ on_install() {
             echo "${k}=${v}" >> "$f"
         fi
     }
-    set_conf "master_switch" "$SET_MASTER" "$TARGET_DIR/配置.conf"
-    set_conf "timed_cleaning" "$SET_TIMED" "$TARGET_DIR/配置.conf"
-    set_conf "apk_cleaning" "$SET_APK" "$TARGET_DIR/配置.conf"
-    set_conf "module_residue_cleaning" "$SET_MOD_RESIDUE" "$TARGET_DIR/配置.conf"
+    # 首次安装应用向导选择；升级时绝不覆盖用户已保存的开关配置。
+    if [ "$CONFIG_WAS_PRESENT" = "false" ]; then
+        set_conf "master_switch" "$SET_MASTER" "$TARGET_DIR/配置.conf"
+        set_conf "timed_cleaning" "$SET_TIMED" "$TARGET_DIR/配置.conf"
+        set_conf "apk_cleaning" "$SET_APK" "$TARGET_DIR/配置.conf"
+        set_conf "module_residue_cleaning" "$SET_MOD_RESIDUE" "$TARGET_DIR/配置.conf"
+    fi
 
     if [ ! -f "$TARGET_DIR/名单配置/黑名单.conf" ]; then
         cp -f "$MODPATH/Configuration_File/名单配置/黑名单.conf" "$TARGET_DIR/名单配置/黑名单.conf"
