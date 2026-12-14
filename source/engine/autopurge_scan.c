@@ -364,6 +364,7 @@ static int cmd_corpse(void) {
             snprintf(full, sizeof(full), "%s/%s", roots[r], e->d_name);
             if (!is_dir(full) || is_symlink(full)) continue;
             uint64_t sz = dir_size(full, 0);
+            if (sz == 0) continue; /* 已清空的残留根目录不再重复展示 */
             if (!first) putchar(',');
             first = 0;
             printf("{\"path\":");
