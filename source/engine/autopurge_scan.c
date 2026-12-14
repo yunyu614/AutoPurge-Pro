@@ -298,8 +298,9 @@ static int cmd_cache(long min_bytes, int skip_running, int limit, int offset) {
 
     qsort(entries, count, sizeof(CacheEntry), cmp_cache);
 
-    printf("{\"ok\":true,\"scanned_apps\":%d,\"total_size\":%llu,\"matched\":%d,\"items\":[",
-           g_app_count, (unsigned long long)total_all, count);
+    printf("{\"ok\":true,\"scanned_apps\":%d,\"total_size\":%llu,\"matched\":%d,\"scanned_entries\":%ld,\"truncated\":%s,\"items\":[",
+           g_app_count, (unsigned long long)total_all, count, g_tree_entries,
+           g_tree_truncated ? "true" : "false");
     int begin = (offset > 0 && offset < count) ? offset : 0;
     int emitted = (limit > 0 && begin + limit < count) ? limit : (count - begin);
     for (int i = begin; i < begin + emitted; i++) {
@@ -332,7 +333,8 @@ static int cmd_dir(const char *path) {
     uint64_t sz = dir_size(path, 0);
     printf("{\"ok\":true,\"path\":");
     json_str(path);
-    printf(",\"size\":%llu,\"errors\":%ld}\n", (unsigned long long)sz, g_err_count);
+    printf(",\"size\":%llu,\"scanned_entries\":%ld,\"truncated\":%s,\"errors\":%ld}\n",
+           (unsigned long long)sz, g_tree_entries, g_tree_truncated ? "true" : "false", g_err_count);
     return 0;
 }
 
@@ -384,12 +386,13 @@ static int cmd_corpse(void) {
         }
         closedir(d);
     }
-    printf("],\"errors\":%ld}\n", g_err_count);
+    printf("],\"scanned_entries\":%ld,\"truncated\":%s,\"errors\":%ld}\n",
+           g_tree_entries, g_tree_truncated ? "true" : "false", g_err_count);
     return 0;
 }
 
 /*
- * 品牌检测。
+ * 品牌检测.
  *
  * 清理规则不能长成"只有小米能用"的样子：不同 ROM 的日志目录、临时文件、
  * 缓存位置差别很大，所以这里统一从 build.prop 读出身份，让上层按 brand
@@ -1313,7 +1316,8 @@ static int cmd_appsize(int limit) {
                (unsigned long long)x->data_size, (unsigned long long)x->ext_size,
                (unsigned long long)x->obb_size);
     }
-    printf("],\"total_all\":%llu,\"errors\":%ld}\n", (unsigned long long)grand, g_err_count);
+    printf("],\"total_all\":%llu,\"scanned_entries\":%ld,\"truncated\":%s,\"errors\":%ld}\n",
+           (unsigned long long)grand, g_tree_entries, g_tree_truncated ? "true" : "false", g_err_count);
     free(arr);
     return 0;
 }
