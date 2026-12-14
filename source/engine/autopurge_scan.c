@@ -1010,7 +1010,7 @@ static int type_index(const char *ext) {
     for (int k = 0; vid[k]; k++) if (!strcmp(low, vid[k])) return 1;
     for (int k = 0; aud[k]; k++) if (!strcmp(low, aud[k])) return 2;
     for (int k = 0; arc[k]; k++) if (!strcmp(low, arc[k])) return 3;
-    if (!strcmp(low, "apk") || !strcmp(low, "apks") || !strcmp(low, "xapk")) return 4;
+    if (!strcmp(low, "apk") || !strcmp(low, "apks") || !strcmp(low, "xapk") || !strcmp(low, "apkm")) return 4;
     for (int k = 0; doc[k]; k++) if (!strcmp(low, doc[k])) return 5;
     if (!strcmp(low, "unknown")) return 7;
     return 6;
@@ -1080,6 +1080,97 @@ static int cmd_storage(const char *root) {
         first = 0;
         printf("{\"type\":\"%s\",\"bytes\":%llu,\"files\":%ld}",
                g_type_name[i], (unsigned long long)g_type_bytes[i], g_type_count[i]);
+    }
+    printf("]}\n");
+    return 0;
+}
+
+
+
+/* ---------- 安装包发现（只读，不参与自动清理） ---------- */
+#define APK_MAX 500
+typedef struct {
+    char path[PATH_LEN];
+    uint64_t size;
+    int zip_header_valid;
+} ApkEntry;
+static ApkEntry g_apks[APK_MAX];
+static int g_apk_count = 0;
+static long g_apk_total = 0;
+
+static int is_package_archive(const char *name) {
+    const char *ext = ext_of(name);
+    char low[16];
+    size_t i = 0;
+    for (; ext[i] && i < sizeof(low) - 1; i++)
+        low[i] = (char)((ext[i] >= 'A' && ext[i] <= 'Z') ? ext[i] + 32 : ext[i]);
+    low[i] = '\0';
+    return !strcmp(low, "apk") || !strcmp(low, "xapk") ||
+           !strcmp(low, "apks") || !strcmp(low, "apkm");
+}
+
+static int zip_header_valid(const char *path) {
+    unsigned char sig[4];
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(sig, 1, sizeof(sig), f);
+    fclose(f);
+    return n == sizeof(sig) && sig[0] == 'P' && sig[1] == 'K' &&
+        ((sig[2] == 3 && sig[3] == 4) ||
+         (sig[2] == 5 && sig[3] == 6) ||
+         (sig[2] == 7 && sig[3] == 8));
+}
+
+static void walk_apk(const char *path, int depth, int limit) {
+    if (depth > 24 || g_apk_total >= 100000) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    char child[PATH_LEN * 2];
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        int n = snprintf(child, sizeof(child), "%s/%.500s", path, e->d_name);
+        if (n < 0 || (size_t)n >= sizeof(child)) continue;
+        struct stat st;
+        if (lstat(child, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (strstr(child, "/Android/data/") || strstr(child, "/Android/obb/")) continue;
+            walk_apk(child, depth + 1, limit);
+        } else if (S_ISREG(st.st_mode) && is_package_archive(e->d_name)) {
+            g_apk_total++;
+            if (g_apk_count < limit && g_apk_count < APK_MAX) {
+                ApkEntry *it = &g_apks[g_apk_count++];
+                snprintf(it->path, sizeof(it->path), "%.500s", child);
+                it->size = (uint64_t)st.st_size;
+                it->zip_header_valid = zip_header_valid(child);
+            }
+        }
+    }
+    closedir(d);
+}
+
+static int cmd_apk(const char *root, int limit) {
+    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..")) {
+        fprintf(stderr, "ERR invalid scan root\n");
+        return 1;
+    }
+    if (limit < 1 || limit > APK_MAX) limit = APK_MAX;
+    g_apk_count = 0;
+    g_apk_total = 0;
+    walk_apk(root, 0, limit);
+    printf("{\"ok\":true,\"root\":");
+    json_str(root);
+    printf(",\"total\":%ld,\"truncated\":%s,\"items\":[",
+        g_apk_total, g_apk_total > g_apk_count ? "true" : "false");
+    for (int i = 0; i < g_apk_count; i++) {
+        if (i) putchar(',');
+        printf("{\"path\":");
+        json_str(g_apks[i].path);
+        printf(",\"name\":");
+        json_str(strrchr(g_apks[i].path, '/') ? strrchr(g_apks[i].path, '/') + 1 : g_apks[i].path);
+        printf(",\"size\":%llu,\"zip_header_valid\":%s}",
+            (unsigned long long)g_apks[i].size,
+            g_apks[i].zip_header_valid ? "true" : "false");
     }
     printf("]}\n");
     return 0;
@@ -1206,6 +1297,13 @@ int main(int argc, char **argv) {
         const char *root = argc > 2 ? argv[2] : "/sdcard";
         if (root[0] != '/') { fprintf(stderr, "ERR need absolute root\n"); return 1; }
         return cmd_storage(root);
+    }
+    if (!strcmp(c, "apk")) {
+        const char *root = argc > 2 ? argv[2] : "/sdcard";
+        int limit = APK_MAX;
+        for (int i = 3; i < argc; i++)
+            if (!strcmp(argv[i], "--limit") && i + 1 < argc) limit = atoi(argv[++i]);
+        return cmd_apk(root, limit);
     }
     if (!strcmp(c, "clean")) {
         int apply = 0;
