@@ -557,6 +557,12 @@ async function loadAppSize() {
  * 长命令上。状态写进临时文件，调用方延迟刷新即可看到结果。
  */
 async function runCleaner(paths) {
+  /* The native cleaner consumes newline-delimited paths; reject control chars
+   * and overlong inputs before encoding so one filename cannot forge entries. */
+  if (paths.some((p) => {
+    const value = String(p);
+    return /[\\r\\n\\0]/.test(value) || value.length >= 1024;
+  })) throw new Error("路径包含不支持的控制字符或长度超限");
   /* Paths are transported as base64 data, never interpolated as shell syntax. */
   const script = paths.map((p) => {
     const encoded = btoa(unescape(encodeURIComponent(String(p))));
