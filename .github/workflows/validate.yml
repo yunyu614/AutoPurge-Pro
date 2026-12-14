@@ -156,7 +156,7 @@ jobs:
           printf 'user10-cache' | sudo tee "$user10/cache/item.tmp" >/dev/null
           printf 'user10-private' | sudo tee "$user10/files/keep.db" >/dev/null
           printf 'shared-cache' | sudo tee "$shared10/cache/item.tmp" >/dev/null
-          printf '%s\\n' "$user10/cache" "$shared10/cache" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-user10.json
+          printf '%s\n' "$user10/cache" "$shared10/cache" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-user10.json
           python3 - /tmp/autopurge-user10.json "$user10/files/keep.db" <<'PY'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
