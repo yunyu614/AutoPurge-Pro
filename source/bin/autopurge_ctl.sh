@@ -1215,6 +1215,15 @@ scan_cmd() {
             case "$root" in /*) ;; *) root=/sdcard ;; esac
             "$eng" storage "$root"
             ;;
+        duplicates)
+            local root="${3:-/sdcard}" min_size="${4:-1048576}"
+            case "$root" in
+                /sdcard|/data/media/0|/storage/emulated/0) ;;
+                *) echo '{"ok":false,"error":"unsupported_scan_root"}'; return 1 ;;
+            esac
+            case "$min_size" in ''|*[!0-9]*) min_size=1048576 ;; esac
+            "$eng" duplicates "$root" --min "$min_size"
+            ;;
         apk)
             local root="${3:-/sdcard}" limit="${4:-500}"
             case "$root" in
