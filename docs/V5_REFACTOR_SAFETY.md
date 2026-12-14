@@ -25,6 +25,11 @@
 - WebUI JavaScript 语法检查。
 - KernelSU 模块元数据与 ZIP 打包检查。
 
+## APK 发现能力边界
+- 原生扫描器可识别 APK、XAPK、APKS、APKM 后缀，并对文件头做 ZIP magic 检查。
+- 文件头检查不是 ZIP 完整性校验，也不是 Android APK v1/v2/v3/v4 签名验证。
+- 该功能只读展示，不会自动删除、移动或覆盖安装包。
+
 ## 尚未验收的事项
 - Android NDK 构建产物必须在 ARM64 真机执行验证。
 - HyperOS / MIUI 多用户、工作资料与应用数据路径识别。
