@@ -233,8 +233,15 @@ static void collect_running(void) {
 }
 
 static int is_running(const char *pkg) {
-    for (int i = 0; i < g_running_count; i++)
-        if (!strcmp(g_running[i], pkg)) return 1;
+    size_t pkg_len = pkg ? strlen(pkg) : 0;
+    if (pkg_len == 0) return 0;
+    for (int i = 0; i < g_running_count; i++) {
+        const char *name = g_running[i];
+        /* Android 多进程组件常以 package:remote / package:service 命名。
+         * 只接受精确包名或冒号分隔的进程后缀，避免误匹配 com.foo 与 com.foobar。 */
+        if (!strcmp(name, pkg)) return 1;
+        if (strncmp(name, pkg, pkg_len) == 0 && name[pkg_len] == ':') return 1;
+    }
     return 0;
 }
 
