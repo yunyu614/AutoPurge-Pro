@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: Clear_Rubbish
 name: AutoPurge Pro
-summary: KernelSU 优先的 Android Root 清理模块，内置 WebUI 与 ARM64 扫描引擎；以安全缓存扫描和空间分析为核心。
+summary: Android ARM64 Root 清理与存储管理模块，提供应用缓存、系统垃圾、文件分析和可控手动清理。
 description: MODULE_DESCRIPTION.md
 homepage: https://github.com/yunyu614/AutoPurge-Pro
 support: https://github.com/yunyu614/AutoPurge-Pro/issues
@@ -11,8 +11,8 @@ tags:
   - root
   - cleaner
   - storage
-  - automation
   - webui
+  - kernelsu
 authors:
   - name: liancan
     url: https://github.com/yunyu614
@@ -22,4 +22,4 @@ compatibility:
   architectures:
     - arm64-v8a
 release:
-  assetPattern: Clear_Rubbish-*-*.zip
+  assetPattern: "Clear_Rubbish-*.zip"
