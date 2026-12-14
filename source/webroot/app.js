@@ -469,18 +469,20 @@ function renderSystemList() {
   const total = STATE.system.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("systemCount").textContent = STATE.system.length;
   document.getElementById("sumSystem").textContent = fmt(total);
-  document.getElementById("btnCleanSystem").disabled = STATE.system.length === 0;
+  const eligibleCount = STATE.system.filter((x) => x.cleanup_allowed === true).length;
+  document.getElementById("btnCleanSystem").disabled = eligibleCount === 0;
   if (!STATE.system.length) { box.innerHTML = '<div class="empty">没有发现系统垃圾</div>'; return; }
   box.innerHTML = STATE.system.map((it) => {
     const lv = String(it.risk || "L2").toLowerCase();
+    const eligible = it.cleanup_allowed === true;
     return `
-      <div class="app-row">
+      <div class="app-row ${eligible ? "" : "muted-row"}">
         <div class="app-meta">
           <div class="app-name">${esc(it.desc || it.path)}</div>
           <div class="app-pkg">${esc(it.path)}</div>
         </div>
         <div class="app-size">${fmt(it.size)}</div>
-        <div class="app-extra"><span class="tag ${lv}">${esc(it.risk)}</span></div>
+        <div class="app-extra"><span class="tag ${lv}">${esc(it.risk)}</span><small>${eligible ? "可清理" : "仅扫描"}</small></div>
       </div>`;
   }).join("");
 }
@@ -645,8 +647,9 @@ async function cleanSelected() {
 
 async function cleanSystem() {
   if (!STATE.system.length) return;
-  const paths = STATE.system.map((x) => x.path).filter((p) => !p.includes("*"));
-  if (!paths.length) { toast("该项含通配符，暂不支持一键清理"); return; }
+  const paths = STATE.system.filter((x) => x.cleanup_allowed === true)
+    .map((x) => x.path).filter((p) => !p.includes("*"));
+  if (!paths.length) { toast("当前没有符合安全规则的系统垃圾可清理"); return; }
   if (!confirm(`清理 ${paths.length} 项系统垃圾？`)) return;
   const btn = document.getElementById("btnCleanSystem");
   btn.disabled = true;
