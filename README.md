@@ -6,7 +6,7 @@
   **Android ARM64 Root 清理与存储管理模块**
 
   [最新版本](https://github.com/yunyu614/AutoPurge-Pro/releases/latest) ·
-  [KernelSU 模块目录](https://modules.kernelsu.org) ·
+  [模块说明](MODULE_DESCRIPTION.md) ·
   [问题反馈](https://github.com/yunyu614/AutoPurge-Pro/issues) ·
   [更新记录](CHANGELOG.md)
 </div>
@@ -15,7 +15,7 @@
 
 ## 项目简介
 
-AutoPurge Pro 是面向 Android ARM64 Root 设备的清理与存储管理模块。通过 KernelSU 模块 ZIP 安装，在模块管理器的 WebUI 中操作；由 Shell 控制层、C 原生扫描/清理引擎和 WebUI 组成。
+AutoPurge Pro 是面向 Android ARM64 Root 设备的清理与存储管理模块。通过 Root 管理器安装模块 ZIP，并在模块管理器的 WebUI 中操作；由 Shell 控制层、C 原生扫描/清理引擎和 WebUI 组成。
 
 项目以**扫描与删除分离、精确路径限制、二次校验和符号链接防护**为核心原则。扫描发现的内容不自动等于可删除内容；只有通过对应安全策略的候选项才会开放删除操作。
 
@@ -55,7 +55,7 @@ Root 清理操作不可撤销。执行前请检查路径和文件名，并备份
 - `source/engine/`：C 扫描与清理引擎、设备规则。
 - `source/webroot/`：模块 WebUI。
 - `source/install.sh`、`service.sh`、`uninstall.sh`：安装、启动和卸载入口。
-- `.github/workflows/`：静态检查、ARM64 构建与 KernelSU Release 发布。
+- `.github/workflows/`：静态检查、ARM64 构建与发布流程。
 
 详细目录职责、旧组件兼容边界和渐进式迁移规则见 [仓库结构与分层治理](docs/REPOSITORY_STRUCTURE.md)。旧版原生组件仍承担部分兼容清理任务，在替代实现和真机回归完成前不会直接删除。
 
@@ -77,10 +77,10 @@ GitHub Actions 覆盖 Shell / JavaScript 语法、C 主机编译、Android NDK A
 3. 按管理器提示完成安装或重启，再从模块页面打开 WebUI。
 4. 升级前建议备份配置目录；覆盖升级时保留已有规则、定时配置和历史记录。
 
-## KernelSU 官方模块目录
+## 项目声明
 
-项目使用根目录 `module.yaml` 描述模块，并通过不可变 GitHub Release 发布安装包。默认分支提交先由 CI 重建 ARM64 扫描器并生成可安装 ZIP；推送与该提交匹配的 `v*` 标签后，发布工作流下载同一提交的成功构建产物，复核 ZIP 与模块元数据，再发布不可变 Release。模块首次上架仍需管理员在 [KernelSU Developer Portal](https://developers.kernelsu.org) 提交仓库并通过一次性审核；上架后，后续合格的新 Release 会自动同步到官方模块目录。详见 [KernelSU 官方目录与自动更新指南](docs/KERNELSU_MODULES.md)。
+本项目需要 Root 权限，清理行为可能造成数据丢失或应用异常。使用前请备份重要数据，并自行确认删除目标。项目按现状提供，不保证适配所有设备、ROM、Root 管理器或第三方应用。
 
-## 免责声明
+未经项目维护者明确授权，不得将本项目原版或修改、二次打包版本用于付费下载、收费分发、付费群售卖或其他牟利行为。经许可转载或发布修改版时，应注明原项目地址、修改内容并保留来源与免责声明；不得冒充官方版本，也不得植入恶意代码、广告或未经同意的跟踪组件。第三方依赖仍须遵守其各自许可证。
 
-本项目按现状提供，不保证适配所有设备、ROM、Root 管理器或第三方应用。清理行为可能造成数据丢失、应用异常或需要重新下载资源。使用者应自行判断扫描结果、确认删除目标并承担操作后果。项目不构成数据恢复、安全审计或专业维护服务。
+完整功能说明、风险提示与使用分发规则见 [模块说明](MODULE_DESCRIPTION.md)。
