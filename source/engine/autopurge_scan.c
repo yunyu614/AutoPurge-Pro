@@ -1254,6 +1254,7 @@ static void usage(void) {
         "  appsize [--limit N]  各应用总占用（含 Android/data 与 obb）\n"
         "  clean [--apply]      从 stdin 读取路径并清理（默认 dry-run）\n"
         "  storage [ROOT]       存储分析：大文件排行与类型统计\n"
+        "  apk [ROOT] [--limit N] 只读发现 APK/XAPK/APKS/APKM\n"
         "  system [--rules F]   系统垃圾扫描（规则驱动）\n"
         "  version\n");
 }
