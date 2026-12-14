@@ -79,7 +79,7 @@ GitHub Actions 覆盖 Shell / JavaScript 语法、C 主机编译、Android NDK A
 
 ## KernelSU 官方模块目录
 
-项目使用根目录 `module.yaml` 描述模块，并通过不可变 GitHub Release 发布安装包。推送符合版本规则的 `v*` 标签后，工作流会从当前提交重建 ARM64 扫描器、执行 KernelSU 模块 ZIP 预检并发布不可变 Release。模块首次上架仍需管理员在 [KernelSU Developer Portal](https://developers.kernelsu.org) 提交仓库并通过一次性审核；上架后，后续合格的新 Release 会自动同步到官方模块目录。详见 [KernelSU 官方目录与自动更新指南](docs/KERNELSU_MODULES.md)。
+项目使用根目录 `module.yaml` 描述模块，并通过不可变 GitHub Release 发布安装包。默认分支提交先由 CI 重建 ARM64 扫描器并生成可安装 ZIP；推送与该提交匹配的 `v*` 标签后，发布工作流下载同一提交的成功构建产物，复核 ZIP 与模块元数据，再发布不可变 Release。模块首次上架仍需管理员在 [KernelSU Developer Portal](https://developers.kernelsu.org) 提交仓库并通过一次性审核；上架后，后续合格的新 Release 会自动同步到官方模块目录。详见 [KernelSU 官方目录与自动更新指南](docs/KERNELSU_MODULES.md)。
 
 ## 免责声明
 
