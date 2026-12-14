@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 间隔调度守护（v4.4.2）
+# AutoPurge Pro v5.0.1 间隔调度守护
 # Author: liancan
 #
 # 为什么不用 crond 的 */N：
