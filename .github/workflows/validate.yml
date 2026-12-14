@@ -106,14 +106,14 @@ jobs:
           printf 'private-user-data' | sudo tee "$root/files/keep.db" >/dev/null
           printf 'outside-data' | sudo tee "$outside/keep.txt" >/dev/null
           sudo ln -s "$outside" "$root/cache/escape"
-          printf '%s\\n' "$root" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-parent.json
+          printf '%s\n' "$root" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-parent.json
           python3 - /tmp/autopurge-parent.json "$root/files/keep.db" <<'PY'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
           assert result["rejected"] == 1, result
           assert os.path.exists(sys.argv[2]), "private app files were deleted"
           PY
-          printf '%s\\n' "$root/cache" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-cache.json
+          printf '%s\n' "$root/cache" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-cache.json
           python3 - /tmp/autopurge-cache.json "$root/files/keep.db" "$outside/keep.txt" "$root/cache/escape" <<'PY'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
