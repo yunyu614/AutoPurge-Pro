@@ -339,6 +339,14 @@ async function scanApks() {
 }
 
 /* ---------- 文件空间分析（只读） ---------- */
+function isSelectableStorageFile(path) {
+  const p = String(path || "");
+  const inShared = p.startsWith("/sdcard/") || p.startsWith("/storage/emulated/0/") || p.startsWith("/data/media/0/");
+  if (!inShared || p.includes("/../") || p.includes("/..")) return false;
+  return !["/DCIM", "/Pictures", "/Movies", "/Documents", "/Android/data", "/Android/obb", "/Android/media", "/Android/Clear"]
+    .some((segment) => p.includes(segment));
+}
+
 async function scanFiles() {
   const btn = document.getElementById("btnScanFiles");
   const hint = document.getElementById("fileScanHint");
@@ -361,9 +369,7 @@ async function scanFiles() {
       fmt(x.bytes || 0) + '</strong></div>').join("") || '<div class="empty">没有可统计的文件</div>';
     document.getElementById("fileTopList").innerHTML = top.map((x, i) => {
       const path = String(x.path || "");
-      const selectable = /^\/sdcard\/Download\/.+/.test(path) ||
-        /^\/storage\/emulated\/0\/Download\/.+/.test(path) ||
-        /^\/data\/media\/0\/Download\/.+/.test(path);
+      const selectable = isSelectableStorageFile(path);
       return '<div class="row-item file-pick-row">' +
         (selectable ? '<label class="app-check"><input type="checkbox" onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
           '<span class="file-lock" title="仅允许从 Download 目录手动删除">🔒</span>') +
@@ -387,11 +393,8 @@ async function scanFiles() {
 
 /* 共享存储大文件：仅允许用户明确选择 Download 目录中的普通文件。 */
 function toggleFilePick(index, on) {
-  const items = STATE.fileTopItems || [];
-  const item = items[index];
-  if (!item || !/^\/sdcard\/Download\/.+/.test(String(item.path || "")) &&
-      !/^\/storage\/emulated\/0\/Download\/.+/.test(String(item.path || "")) &&
-      !/^\/data\/media\/0\/Download\/.+/.test(String(item.path || ""))) return;
+  const item = (STATE.fileTopItems || [])[index];
+  if (!item || !isSelectableStorageFile(item.path)) return;
   if (on) STATE.filePicked.add(item.path); else STATE.filePicked.delete(item.path);
   const btn = document.getElementById("btnDeleteFiles");
   if (btn) btn.disabled = STATE.filePicked.size === 0;
