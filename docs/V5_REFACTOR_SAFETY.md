@@ -25,6 +25,17 @@
 - WebUI JavaScript 语法检查。
 - KernelSU 模块元数据与 ZIP 打包检查。
 
+## 多用户应用缓存
+- 应用清单容量上限提高至 4096。
+- CE 缓存根取自 packages.list 的 dataDir；DE 与外部 Android/data 缓存按 UID 的 Android userId 派生。
+- 清理路径校验允许精确的多用户 cache 目录，但仍拒绝包目录本身和 cache 以外的子目录。
+- packages.list 的第三字段是 debuggable 标志，不是 userId；Android userId 从 UID 派生。
+
+## 系统规则清理门禁
+- 系统扫描结果带有 cleanup_allowed；仅 L1/L2、非通配符且命中清理路径白名单的项目可执行。
+- 系统扫描读取白名单，UI 对不满足条件的项目只展示，不提供批量清理。
+- 诸如 /data/system/dropbox、/data/misc/logd、/cache、/data/log 等高风险父目录保持拒绝。
+
 ## APK 发现能力边界
 - 原生扫描器可识别 APK、XAPK、APKS、APKM 后缀，并对文件头做 ZIP magic 检查。
 - 文件头检查不是 ZIP 完整性校验，也不是 Android APK v1/v2/v3/v4 签名验证。
