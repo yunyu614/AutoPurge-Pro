@@ -259,6 +259,21 @@ jobs:
           print("Incomplete-scan destructive guards, cache error handling and Android secondary-process matching passed")
           PY
 
+      - name: Verify incomplete cache scans disable selection and cleanup UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          js = Path("source/webroot/app.js").read_text(encoding="utf-8")
+          assert '${STATE.cacheTruncated || STATE.cacheErrors > 0 ? "disabled" : ""} onchange="togglePick(' in js
+          assert 'function togglePick(pkg, on) {\n  if (STATE.cacheTruncated || STATE.cacheErrors > 0) return;' in js
+          assert 'function selectAllApps(on) {\n  if (STATE.cacheTruncated || STATE.cacheErrors > 0)' in js
+          assert 'disabled = n === 0 || STATE.cacheTruncated || STATE.cacheErrors > 0;' in js
+          assert 'if (full.truncated === true || Number(full.errors || 0) > 0)' in js
+          print("Incomplete cache scans cannot be selected or cleaned from the UI")
+          PY
+
       - name: Test read-only APK archive discovery
         shell: bash
         run: |
