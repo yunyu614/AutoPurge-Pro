@@ -37,5 +37,5 @@ jobs:
         with:
           module-dir: source
           manifest: module.yaml
-          release-notes-file: release-notes-v4.4.4.md
+          release-notes-file: CHANGELOG.md
           require-immutable: true
