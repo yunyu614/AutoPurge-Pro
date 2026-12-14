@@ -93,6 +93,37 @@ jobs:
       - name: Compile native scanner on host for source validation
         run: cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
 
+      - name: Test native cleanup boundaries and symlink containment
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=/data/user/0/com.autopurge.test
+          outside=/tmp/autopurge-clean-outside
+          sudo rm -rf "$root" "$outside"
+          sudo mkdir -p "$root/cache" "$root/files" "$outside"
+          trap 'sudo rm -rf "$root" "$outside"' EXIT
+          printf 'cache-data' | sudo tee "$root/cache/cache.bin" >/dev/null
+          printf 'private-user-data' | sudo tee "$root/files/keep.db" >/dev/null
+          printf 'outside-data' | sudo tee "$outside/keep.txt" >/dev/null
+          sudo ln -s "$outside" "$root/cache/escape"
+          printf '%s\\n' "$root" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-parent.json
+          python3 - /tmp/autopurge-parent.json "$root/files/keep.db" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["rejected"] == 1, result
+          assert os.path.exists(sys.argv[2]), "private app files were deleted"
+          PY
+          printf '%s\\n' "$root/cache" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-cache.json
+          python3 - /tmp/autopurge-cache.json "$root/files/keep.db" "$outside/keep.txt" "$root/cache/escape" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["deleted"] == 1 and result["rejected"] == 0, result
+          assert os.path.exists(sys.argv[2]), "private app files were deleted"
+          assert os.path.exists(sys.argv[3]), "symlink target was modified"
+          assert not os.path.lexists(sys.argv[4]), "symlink itself was not removed"
+          print("native cleanup safety tests passed")
+          PY
+
       - name: Check WebUI JavaScript syntax
         run: node --check source/webroot/app.js
 
