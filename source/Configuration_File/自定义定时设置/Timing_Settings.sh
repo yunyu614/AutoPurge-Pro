@@ -55,6 +55,26 @@ unit_cn() {
   esac
 }
 
+valid_weekday() {
+  # BusyBox crond 接受 1-7（周一至周日）、逗号列表和范围；空值兼容旧配置按每天处理。
+  local value="$1"
+  [ -n "$value" ] || value="*"
+  [ "$value" = "*" ] && return 0
+  case "$value" in *[!0-9,-]*|,*|*,|*-| -*|*--*|*,,*) return 1 ;; esac
+  printf '%s\n' "$value" | awk -F, '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^[1-7]$/) continue
+        if ($i ~ /^[1-7]-[1-7]$/) {
+          split($i, r, "-")
+          if (r[1] <= r[2]) continue
+        }
+        exit 1
+      }
+    }
+  '
+}
+
 find_busybox() {
   for candidate in \
     /data/adb/ksu/bin/busybox \
@@ -185,6 +205,12 @@ MINUTE="$(getv Set_minute1 "$CONFIG_FILE")"
 [ -n "$HOUR" ] || HOUR=3
 [ -n "$MINUTE" ] || MINUTE=0
 if [ "$MODE" = "daily" ]; then
+  WEEKDAY1="$(getv Set_weekday1 "$CONFIG_FILE")"
+  WEEKDAY2="$(getv Set_weekday2 "$CONFIG_FILE")"
+  [ -n "$WEEKDAY1" ] || WEEKDAY1="*"
+  [ -n "$WEEKDAY2" ] || WEEKDAY2="*"
+  valid_weekday "$WEEKDAY1" || { echo "错误：星期配置无效（仅支持 1-7、逗号列表、范围或 *）"; exit 1; }
+  valid_weekday "$WEEKDAY2" || { echo "错误：第二次执行的星期配置无效（仅支持 1-7、逗号列表、范围或 *）"; exit 1; }
   case "$HOUR" in *[!0-9]*|'') echo "错误：小时必须为 0-23"; exit 1 ;; esac
   case "$MINUTE" in *[!0-9]*|'') echo "错误：分钟必须为 0-59"; exit 1 ;; esac
   [ "$HOUR" -ge 0 ] 2>/dev/null && [ "$HOUR" -le 23 ] 2>/dev/null || { echo "错误：小时超出范围"; exit 1; }
@@ -213,7 +239,7 @@ if [ "$MODE" = "daily" ]; then
         HOUR2="$(echo "$HOUR2" | sed 's/^0*//')"; [ -n "$HOUR2" ] || HOUR2=0
         MINUTE2="$(echo "$MINUTE2" | sed 's/^0*//')"; [ -n "$MINUTE2" ] || MINUTE2=0
         # 与第一个时间相同就不重复写
-        if [ "$HOUR2" != "$HOUR" ] || [ "$MINUTE2" != "$MINUTE" ]; then HAS_SECOND=1; fi
+        if [ "$HOUR2" != "$HOUR" ] || [ "$MINUTE2" != "$MINUTE" ] || [ "$WEEKDAY2" != "$WEEKDAY1" ]; then HAS_SECOND=1; fi
       fi
       ;;
   esac
@@ -265,9 +291,9 @@ fi
 
 stop_interval
 mkdir -p "$CRON_DIR" || { echo "错误：无法创建定时目录"; exit 1; }
-printf '%s %s * * * /system/bin/sh %s/Main.sh\n' "$MINUTE" "$HOUR" "$MODDIR" > "$TMP_FILE" || { echo "错误：写入 Cron 文件失败"; exit 1; }
+printf '%s %s * * %s /system/bin/sh %s/Main.sh\n' "$MINUTE" "$HOUR" "$WEEKDAY1" "$MODDIR" > "$TMP_FILE" || { echo "错误：写入 Cron 文件失败"; exit 1; }
 if [ "$HAS_SECOND" = "1" ]; then
-  printf '%s %s * * * /system/bin/sh %s/Main.sh\n' "$MINUTE2" "$HOUR2" "$MODDIR" >> "$TMP_FILE" || { echo "错误：写入第二个 Cron 条目失败"; exit 1; }
+  printf '%s %s * * %s /system/bin/sh %s/Main.sh\n' "$MINUTE2" "$HOUR2" "$WEEKDAY2" "$MODDIR" >> "$TMP_FILE" || { echo "错误：写入第二个 Cron 条目失败"; exit 1; }
 fi
 chmod 600 "$TMP_FILE" 2>/dev/null
 mv -f "$TMP_FILE" "$CRON_FILE" || { echo "错误：更新 Cron 文件失败"; exit 1; }
