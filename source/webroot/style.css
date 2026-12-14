@@ -138,7 +138,7 @@ body {
 .banner-actions { display: flex; flex-direction: column; gap: 4px; }
 
 /* ---------- 页面容器 ---------- */
-.page-wrap { padding: 12px 14px 20px; }
+.page-wrap { padding: 12px 14px 112px; }
 .page { display: none; }
 .page.active { display: block; animation: fade .18s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -557,16 +557,19 @@ body {
 /* ---------- 底栏 ---------- */
 .tab-bar {
   position: fixed;
-  left: 0; right: 0; bottom: 0;
+  left: 12px; right: 12px;
+  bottom: calc(9px + env(safe-area-inset-bottom, 0px));
   z-index: 50;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
-  gap: 2px;
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
-  background: color-mix(in srgb, var(--card) 92%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border-top: 1px solid var(--line);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 7px;
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 22px;
+  box-shadow: 0 10px 34px rgba(15, 23, 42, .18), 0 2px 8px rgba(15, 23, 42, .08);
 }
 .tab {
   display: flex;
@@ -680,3 +683,20 @@ body {
 .switch.big { width: 54px; height: 30px; }
 .switch.big span::after { width: 24px; height: 24px; left: 2px; top: 2px; }
 .switch.big input:checked + span::after { transform: translateX(24px); }
+
+
+/* 我的页面：项目卡片与免责声明 */
+.mine-project { padding: 16px; }
+.mine-brand { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+.mine-mark { width:48px; height:48px; display:grid; place-items:center; flex:0 0 auto; border-radius:15px; color:#fff; font-size:17px; font-weight:800; letter-spacing:-.5px; background:linear-gradient(135deg,var(--accent),#7c6cf2); box-shadow:0 6px 16px color-mix(in srgb,var(--accent) 25%,transparent); }
+.mine-brand h3 { margin:0 0 3px; font-size:16px; }
+.mine-brand p { margin:0; color:var(--text-2); font-size:12px; }
+.mine-meta { display:flex; justify-content:space-between; gap:12px; padding:9px 0; border-top:1px solid var(--line); font-size:12px; }
+.mine-meta span { color:var(--text-3); }
+.mine-meta strong { color:var(--text); font-weight:650; }
+.mine-links { display:grid; grid-template-columns:1fr; gap:8px; margin-top:12px; }
+.mine-link { display:flex; align-items:center; justify-content:center; min-height:42px; padding:0 12px; border:1px solid var(--line); border-radius:12px; color:var(--text); text-decoration:none; font-size:13px; font-weight:650; background:var(--card-2); }
+.mine-link.primary-link { color:#fff; border-color:transparent; background:var(--accent); }
+.mine-disclaimer { color:var(--text-2); font-size:12px; line-height:1.7; }
+.mine-disclaimer p { margin:9px 0 0; }
+@media (min-width:520px) { .mine-links { grid-template-columns:repeat(3,minmax(0,1fr)); } }
