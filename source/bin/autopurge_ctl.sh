@@ -1026,12 +1026,12 @@ cleanup_worker() {
     while [ "$n" -lt 10 ]; do
         owner=$(cat "$CLEAN_TASK_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
         owner_start=$(cat "$CLEAN_TASK_LOCK/starttime" 2>/dev/null | tr -d ' \r\n')
-        worker_start=$(sed 's/^.*) //' "/proc/$/stat" 2>/dev/null | awk '{print $20}')
-        [ "$owner" = "$" ] && { [ -z "$owner_start" ] || [ "$owner_start" = "$worker_start" ]; } && break
+        worker_start=$(sed 's/^.*) //' "/proc/$$/stat" 2>/dev/null | awk '{print $20}')
+        [ "$owner" = "$$" ] && { [ -z "$owner_start" ] || [ "$owner_start" = "$worker_start" ]; } && break
         sleep 1
         n=$((n+1))
     done
-    [ "$owner" = "$" ] || return 1
+    [ "$owner" = "$$" ] || return 1
     [ -z "$owner_start" ] || [ "$owner_start" = "$worker_start" ] || return 1
     init_env
     run_cleanup "$mode" > "$CLEAN_WORKER_LOG" 2>&1
