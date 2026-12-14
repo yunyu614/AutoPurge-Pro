@@ -809,3 +809,40 @@ body {
   .mine-version { max-width:78px; font-size:9px; }
   .apk-toolbar { align-items:flex-start; }
 }
+
+
+/* v5001: harden mobile WebView rendering for Mine shortcuts and APK selection */
+.mine-shortcuts { display:block !important; width:100% !important; min-width:0 !important; }
+.mine-shortcut {
+  appearance:none !important; -webkit-appearance:none !important;
+  display:flex !important; width:100% !important; max-width:100% !important;
+  min-width:0 !important; box-sizing:border-box !important;
+  margin:0 !important; border:0 !important;
+  border-bottom:1px solid var(--line) !important;
+  border-radius:0 !important; box-shadow:none !important;
+  background:transparent !important; color:var(--text) !important;
+  text-align:left !important; white-space:normal !important;
+}
+.mine-shortcut:first-child { border-radius:17px 17px 0 0 !important; }
+.mine-shortcut:last-child { border-bottom:0 !important; border-radius:0 0 17px 17px !important; }
+.mine-shortcut span, .mine-shortcut strong, .mine-shortcut small { max-width:100%; }
+.apk-pick-row {
+  display:flex !important; width:100%; min-width:0; box-sizing:border-box;
+  align-items:center; padding:12px 2px; border-bottom:1px solid var(--line);
+}
+.apk-pick-row .app-check {
+  display:flex !important; flex:0 0 30px !important; width:30px !important;
+  height:30px !important; align-items:center; justify-content:center;
+  margin:0 4px 0 0; opacity:1 !important; visibility:visible !important;
+}
+.apk-pick-row .app-check input[type="checkbox"] {
+  display:block !important; visibility:visible !important; opacity:1 !important;
+  appearance:auto !important; -webkit-appearance:checkbox !important;
+  width:20px !important; height:20px !important; min-width:20px !important;
+  margin:0 !important; accent-color:var(--accent);
+}
+.apk-pick-row .file-lock { display:inline-grid; place-items:center; flex:0 0 30px; width:30px; }
+.apk-pick-row .row-text { display:block; flex:1 1 0; width:0; min-width:0; }
+.apk-pick-row .row-text h4 { font-size:13px; line-height:1.45; overflow-wrap:anywhere; }
+.apk-pick-row .row-text p { font-size:11px; line-height:1.55; overflow-wrap:anywhere; word-break:break-word; }
+.apk-pick-row > strong { flex:0 0 auto; margin-left:8px; white-space:nowrap; }
