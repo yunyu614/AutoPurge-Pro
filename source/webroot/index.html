@@ -29,7 +29,7 @@
     <span class="top-logo">AP</span>
     <div class="top-brand-text">
       <span class="top-name">AutoPurge Pro</span>
-      <span class="top-ver" id="topVersion">v4.5.4</span>
+      <span class="top-ver" id="topVersion">v5.0.0-dev</span>
     </div>
   </div>
   <div class="top-status" id="topStatus"><i class="dot"></i><span>连接中</span></div>
@@ -130,7 +130,7 @@
           <label class="switch"><input type="checkbox" id="swModResidue" onchange="toggleSwitch('module_residue_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
-          <div class="row-text"><h4>APK 清理</h4><p>仅处理下载目录内的安装包</p></div>
+          <div class="row-text"><h4>APK 清理</h4><p>仅清理下载目录内 APK / XAPK / APKS / APKM（最多两层）</p></div>
           <label class="switch"><input type="checkbox" id="swApkClean" onchange="toggleSwitch('apk_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
@@ -141,13 +141,6 @@
           <button class="btn" onclick="applyServices()">应用并启动服务</button>
         </div>
       </div>
-        <div class="row-item">
-          <div class="row-text"><h4>定时清理</h4><p>按设置页的计划时间执行</p></div>
-          <label class="switch"><input type="checkbox" id="swTimed" onchange="toggleSwitch('timed_cleaning', this.checked)" /><span></span></label>
-        </div>
-        <div class="btn-row" style="margin-top:10px">
-          <button class="btn" onclick="applyServices()">应用并启动服务</button>
-        </div>
       </div>
     </details>
   </section>
@@ -379,7 +372,7 @@
 
     <div class="panel">
       <div class="panel-head"><h3>关于</h3></div>
-      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v4.5.4</span></div>
+      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.0.0-dev</span></div>
       <div class="row-item"><div class="row-text"><h4>作者</h4></div><span class="val">liancan</span></div>
       <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener">GitHub ↗</a></div>
     </div>
