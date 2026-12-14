@@ -344,11 +344,28 @@ static int cmd_dir(const char *path) {
  * 注意这只是"候选"：目录名可能是共享 UID 应用的子目录、或是用户自建目录，
  * 所以 risk 标 L3，cleanup_allowed=false，必须人工确认。
  */
+static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap);
+
 static int cmd_corpse(void) {
     tree_budget_reset();
     g_err_count = 0;
     if (load_packages() < 0) return 2;
-    const char *roots[2] = {"/sdcard/Android/data", "/sdcard/Android/obb"};
+
+    /* 与 APK/重复文件/空间扫描使用同一共享存储根解析逻辑。
+       部分 HyperOS 版本的 /sdcard FUSE 别名会对 root 返回 EACCES，
+       因此优先使用可直接访问的 /data/media/0。 */
+    char shared_root[PATH_LEN];
+    if (resolve_shared_scan_root("/sdcard", shared_root, sizeof(shared_root)) != 0) {
+        fprintf(stderr, "ERR inaccessible shared-storage root for residue scan: %s\\n",
+            strerror(errno));
+        return 1;
+    }
+    char roots_buf[2][PATH_LEN];
+    int n0 = snprintf(roots_buf[0], sizeof(roots_buf[0]), "%s/Android/data", shared_root);
+    int n1 = snprintf(roots_buf[1], sizeof(roots_buf[1]), "%s/Android/obb", shared_root);
+    if (n0 < 0 || (size_t)n0 >= sizeof(roots_buf[0]) ||
+        n1 < 0 || (size_t)n1 >= sizeof(roots_buf[1])) return 1;
+    const char *roots[2] = {roots_buf[0], roots_buf[1]};
     printf("{\"ok\":true,\"candidates\":[");
     int first = 1;
     for (int r = 0; r < 2; r++) {
