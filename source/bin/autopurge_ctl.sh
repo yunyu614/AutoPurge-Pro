@@ -194,12 +194,29 @@ log_event() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" >> "$1"
 }
 
+process_starttime() {
+    # /proc/<pid>/stat 第 22 字段；comm 可能含空格和右括号，先剥离。
+    sed 's/^.*) //' "/proc/${1:-$$}/stat" 2>/dev/null | awk '{print $20}'
+}
+
+write_clean_lock_owner() {
+    local pid="$$" start tmp
+    start=$(process_starttime "$pid")
+    case "$start" in ''|*[!0-9]*) return 1 ;; esac
+    tmp="$CLEAN_LOCK/owner.tmp.$$"
+    printf '%s\n' "$pid" > "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$CLEAN_LOCK/pid" || { rm -f "$tmp"; return 1; }
+    printf '%s\n' "$start" > "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$CLEAN_LOCK/starttime" || { rm -f "$tmp"; return 1; }
+}
+
 task_owner_alive() {
     local pid="$1" marker="$2" expected_start="${3:-}" cmd="" actual_start=""
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
     if [ -n "$expected_start" ]; then
-        actual_start=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}')
+        actual_start=$(process_starttime "$pid")
+        # /proc 不可读时宁可保留锁，也不冒险误回收活锁。
         [ -n "$actual_start" ] || return 0
         [ "$actual_start" = "$expected_start" ] || return 1
     fi
@@ -463,7 +480,8 @@ log_mt_output() {
 acquire_clean_lock() {
     local owner stale_dir
     if mkdir "$CLEAN_LOCK" 2>/dev/null; then
-        printf '%s\n' "$$" > "$CLEAN_LOCK/pid" 2>/dev/null || {
+        write_clean_lock_owner || {
+            rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" "$CLEAN_LOCK/owner.tmp.$" 2>/dev/null
             rmdir "$CLEAN_LOCK" 2>/dev/null
             return 1
         }
@@ -475,7 +493,8 @@ acquire_clean_lock() {
     case "$owner" in ''|*[!0-9]*) return 1 ;; esac
     if reclaim_stale_task_lock "$CLEAN_LOCK" "clean"; then
         if mkdir "$CLEAN_LOCK" 2>/dev/null; then
-            printf '%s\n' "$$" > "$CLEAN_LOCK/pid" 2>/dev/null || {
+            write_clean_lock_owner || {
+                rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" "$CLEAN_LOCK/owner.tmp.$" 2>/dev/null
                 rmdir "$CLEAN_LOCK" 2>/dev/null
                 return 1
             }
@@ -486,10 +505,14 @@ acquire_clean_lock() {
 }
 
 release_clean_lock() {
-    local owner
+    local owner owner_start current_start
     owner=$(cat "$CLEAN_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
     [ "$owner" = "$$" ] || return 0
-    rm -f "$CLEAN_LOCK/pid" 2>/dev/null
+    owner_start=$(cat "$CLEAN_LOCK/starttime" 2>/dev/null | tr -d ' \r\n')
+    current_start=$(process_starttime "$$")
+    # 只释放本进程创建的锁，避免异常竞争时误删其他任务的锁。
+    [ -n "$owner_start" ] && [ "$owner_start" = "$current_start" ] || return 0
+    rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" 2>/dev/null
     rmdir "$CLEAN_LOCK" 2>/dev/null
 }
 
@@ -634,9 +657,12 @@ run_cleanup() {
         echo '{"status":"already_running"}'
         return 0
     fi
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
     do_cleanup "${1:-all}"
     local rc=$?
     release_clean_lock
+    trap - EXIT HUP INT TERM
     return $rc
 }
 
@@ -1211,11 +1237,14 @@ clean_scan() {
         return 0
     fi
 
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
     local apply_flag="" rc
     [ "$mode" = "apply" ] && apply_flag="--apply"
     "$eng" clean $apply_flag --whitelist "$WHITELIST"
     rc=$?
     release_clean_lock
+    trap - EXIT HUP INT TERM
     return "$rc"
 }
 
