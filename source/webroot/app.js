@@ -68,6 +68,7 @@ const STATE = {
   corpsePicked: new Set(),
   selected: new Set(),
   apkItems: [],
+  filePicked: new Set(),
   rules: { type: "blacklist", lines: [] },
   logCategory: "clean",
 };
@@ -349,6 +350,8 @@ async function scanFiles() {
     document.getElementById("fileCount").textContent = Number(d.files || 0).toLocaleString();
     document.getElementById("fileBytes").textContent = fmt(d.total_bytes || 0);
     const top = d.top_files || [];
+    STATE.fileTopItems = top;
+    STATE.filePicked = new Set();
     document.getElementById("fileTopCount").textContent = top.length;
     const typeNames = { image: "图片", video: "视频", audio: "音频", archive: "压缩包",
       apk: "安装包", doc: "文档", other: "其他", unknown: "未知" };
@@ -356,11 +359,18 @@ async function scanFiles() {
       '<div class="row-item"><div class="row-text"><h4>' + esc(typeNames[x.type] || x.type) +
       '</h4><p>' + Number(x.files || 0).toLocaleString() + ' 个文件</p></div><strong>' +
       fmt(x.bytes || 0) + '</strong></div>').join("") || '<div class="empty">没有可统计的文件</div>';
-    document.getElementById("fileTopList").innerHTML = top.map((x) =>
-      '<div class="row-item"><div class="row-text"><h4>' +
-      esc(String(x.path).split("/").pop()) + '</h4><p>' + esc(x.path) +
-      '</p></div><strong>' + fmt(x.size || 0) + '</strong></div>').join("") ||
-      '<div class="empty">没有大文件记录</div>';
+    document.getElementById("fileTopList").innerHTML = top.map((x, i) => {
+      const path = String(x.path || "");
+      const selectable = /^\\/sdcard\\/Download\\/.+/.test(path) ||
+        /^\\/storage\\/emulated\\/0\\/Download\\/.+/.test(path) ||
+        /^\\/data\\/media\\/0\\/Download\\/.+/.test(path);
+      return '<div class="row-item file-pick-row">' +
+        (selectable ? '<label class="app-check"><input type="checkbox" onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
+          '<span class="file-lock" title="仅允许从 Download 目录手动删除">🔒</span>') +
+        '<div class="row-text"><h4>' + esc(String(x.path).split("/").pop()) +
+        '</h4><p>' + esc(x.path) + (selectable ? '' : ' · 只读保护') +
+        '</p></div><strong>' + fmt(x.size || 0) + '</strong></div>';
+    }).join("") || '<div class="empty">没有大文件记录</div>';
     const partial = d.truncated === true;
     const errors = Number(d.errors || 0);
     hint.textContent = (partial ? "已达到扫描上限，以下为部分结果 · " : "扫描完成 · ") +
@@ -374,6 +384,37 @@ async function scanFiles() {
   }
 }
 
+
+/* 共享存储大文件：仅允许用户明确选择 Download 目录中的普通文件。 */
+function toggleFilePick(index, on) {
+  const items = STATE.fileTopItems || [];
+  const item = items[index];
+  if (!item || !/^\\/sdcard\\/Download\\/.+/.test(String(item.path || "")) &&
+      !/^\\/storage\\/emulated\\/0\\/Download\\/.+/.test(String(item.path || "")) &&
+      !/^\\/data\\/media\\/0\\/Download\\/.+/.test(String(item.path || ""))) return;
+  if (on) STATE.filePicked.add(item.path); else STATE.filePicked.delete(item.path);
+  const btn = document.getElementById("btnDeleteFiles");
+  if (btn) btn.disabled = STATE.filePicked.size === 0;
+}
+
+async function deleteSelectedFiles() {
+  const paths = [...STATE.filePicked];
+  if (!paths.length) { toast("请先勾选 Download 目录中的文件"); return; }
+  if (!confirm(`永久删除已选中的 ${paths.length} 个下载文件？此操作不可撤销。`)) return;
+  const btn = document.getElementById("btnDeleteFiles");
+  if (btn) btn.disabled = true;
+  try {
+    const job = await runCleaner(paths);
+    toast("已提交删除任务，正在等待结果");
+    const result = await waitCleanerResult(job.out);
+    if (result && result.ok === true) {
+      toast(`删除完成：${result.deleted || 0} 项，释放 ${fmt(result.freed_size || 0)}`);
+      STATE.filePicked = new Set();
+      await scanFiles();
+    } else toast("删除未完成，请查看扫描结果与日志");
+  } catch (e) { toast(`删除失败：${String(e.message || e).slice(0, 80)}`); }
+  finally { if (btn) btn.disabled = STATE.filePicked.size === 0; }
+}
 /* ---------- 重复文件识别（只读，不提供批量删除） ---------- */
 async function scanDuplicates() {
   const btn = document.getElementById("btnScanDuplicates");
