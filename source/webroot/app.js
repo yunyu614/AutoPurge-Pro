@@ -71,6 +71,8 @@ const STATE = {
   corpsePicked: new Set(),
   selected: new Set(),
   apkItems: [],
+  apkPicked: new Set(),
+  apkScanIncomplete: false,
   filePicked: new Set(),
   fileScanIncomplete: false,
   fileTopItems: [],
@@ -310,37 +312,117 @@ async function scanCmd(arg, timeoutMs = 90000) {
   }
   return d;
 }
-/* ---------- 安装包发现（只读） ---------- */
+/* ---------- 安装包发现与手动删除 ---------- */
+function isSelectableApk(path) {
+  const p = String(path || "");
+  const roots = ["/sdcard/", "/storage/emulated/0/", "/data/media/0/"];
+  if (!roots.some((root) => p.startsWith(root)) || p.includes("/../") || p.includes("/..")) return false;
+  if (["/Android", "/DCIM", "/Pictures", "/Movies", "/Documents"].some((part) => p.includes(part))) return false;
+  return /\.(apk|xapk|apks|apkm)$/i.test(p);
+}
+
+function renderApkList() {
+  const box = document.getElementById("apkList");
+  const btn = document.getElementById("btnDeleteApks");
+  const count = document.getElementById("apkPickedCount");
+  if (!box) return;
+  const items = STATE.apkItems || [];
+  box.innerHTML = items.map((x, i) => {
+    const path = String(x.path || "");
+    const selectable = !STATE.apkScanIncomplete && isSelectableApk(path);
+    const checked = STATE.apkPicked.has(path);
+    return '<div class="row-item apk-pick-row">' +
+      (selectable ? '<label class="app-check"><input type="checkbox" ' + (checked ? "checked" : "") +
+        ' onchange="toggleApkPick(' + i + ', this.checked)" /></label>' :
+        '<span class="file-lock" title="扫描不完整或路径受保护，暂不可选择">🔒</span>') +
+      '<div class="row-text"><h4>' + esc(x.name || path.split("/").pop()) + '</h4><p>' + esc(path) +
+      '</p><p>' + (x.zip_header_valid ? "ZIP 文件头正常（非签名验证）" : "ZIP 文件头异常或无法读取，删除前请核对") +
+      '</p></div><strong>' + fmt(x.size || 0) + '</strong></div>';
+  }).join("") || '<div class="empty">未发现 APK / XAPK / APKS / APKM</div>';
+  if (btn) btn.disabled = STATE.apkPicked.size === 0 || STATE.apkScanIncomplete;
+  if (count) count.textContent = STATE.apkPicked.size ? "已选 " + STATE.apkPicked.size + " 项" : "未选择";
+}
+
+function toggleApkPick(index, on) {
+  const item = (STATE.apkItems || [])[index];
+  if (STATE.apkScanIncomplete || !item || !isSelectableApk(item.path)) return;
+  if (on) STATE.apkPicked.add(item.path); else STATE.apkPicked.delete(item.path);
+  renderApkList();
+}
+
+function selectAllApks(on) {
+  if (STATE.apkScanIncomplete) { toast("扫描不完整或存在读取异常，暂不可选择删除"); return; }
+  if (on) (STATE.apkItems || []).forEach((x) => {
+    if (isSelectableApk(x.path)) STATE.apkPicked.add(x.path);
+  });
+  else STATE.apkPicked.clear();
+  renderApkList();
+}
+
 async function scanApks() {
   const btn = document.getElementById("btnScanApks");
-  const box = document.getElementById("apkList");
   const hint = document.getElementById("apkScanHint");
+  const box = document.getElementById("apkList");
   if (!Bridge.ready) { toast("未连接 Root"); return; }
   btn.disabled = true;
+  STATE.apkItems = [];
+  STATE.apkPicked = new Set();
+  STATE.apkScanIncomplete = true;
+  renderApkList();
   hint.textContent = "正在扫描共享存储中的安装包…";
   box.innerHTML = '<div class="empty">扫描中…</div>';
   try {
     const d = await scanCmd("apk /sdcard 500");
-    STATE.apkItems = d.items || [];
-    const valid = STATE.apkItems.filter((x) => x.zip_header_valid === true).length;
+    STATE.apkItems = Array.isArray(d.items) ? d.items : [];
+    const errors = Number(d.errors || 0);
     const budgetLimited = d.scan_truncated === true;
     const listLimited = Number(d.total || 0) > STATE.apkItems.length;
-    hint.textContent = "发现 " + Number(d.total || 0) + " 个文件；ZIP 文件头正常 " +
-      valid + " 个" +
-      (d.truncated && budgetLimited ? "；扫描达到安全上限，结果不完整" :
-        listLimited ? "；列表仅显示前 " + STATE.apkItems.length + " 项" : "") +
-      (Number(d.errors || 0) ? "；读取异常 " + Number(d.errors) + " 处" : "");
-    box.innerHTML = STATE.apkItems.map((x) =>
-      '<div class="row-item"><div class="row-text"><h4>' +
-      esc(x.name || String(x.path).split("/").pop()) + '</h4><p>' + esc(x.path) +
-      '</p><p>' + (x.zip_header_valid ? "ZIP 文件头正常（非签名验证）" :
-      "ZIP 文件头异常或无法读取") + '</p></div><strong>' + fmt(x.size || 0) +
-      '</strong></div>').join("") || '<div class="empty">未发现 APK / XAPK / APKS / APKM</div>';
+    STATE.apkScanIncomplete = budgetLimited || errors > 0;
+    const valid = STATE.apkItems.filter((x) => x.zip_header_valid === true).length;
+    hint.textContent = "发现 " + Number(d.total || 0) + " 个安装包；ZIP 文件头正常 " + valid + " 个" +
+      (budgetLimited ? "；扫描达到安全上限，结果不完整，已禁用删除" : "") +
+      (listLimited ? "；当前展示前 " + STATE.apkItems.length + " 项" : "") +
+      (errors ? "；读取异常 " + errors + " 处，已禁用删除" : "");
+    renderApkList();
   } catch (e) {
+    STATE.apkItems = [];
+    STATE.apkPicked = new Set();
+    STATE.apkScanIncomplete = true;
     hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
     box.innerHTML = '<div class="empty">暂时无法读取安装包列表</div>';
+    renderApkList();
   } finally {
     btn.disabled = false;
+  }
+}
+
+async function deleteSelectedApks() {
+  const paths = [...STATE.apkPicked];
+  if (STATE.apkScanIncomplete) { toast("安装包扫描不完整或存在读取异常，已阻止删除；请重新扫描"); return; }
+  if (!paths.length) { toast("请先勾选要删除的安装包"); return; }
+  if (!paths.every(isSelectableApk)) { toast("选择中包含不允许删除的路径"); return; }
+  if (!confirm("永久删除已选中的 " + paths.length + " 个安装包？此操作不可撤销，请确认不是仍需保留的安装文件。")) return;
+  const btn = document.getElementById("btnDeleteApks");
+  if (btn) btn.disabled = true;
+  try {
+    const job = await runCleaner(paths);
+    toast("已提交安装包删除任务，正在等待结果");
+    const result = await waitCleanerResult(job.out);
+    if (result && result.ok === true) {
+      toast((Number(result.failed || 0) || Number(result.rejected || 0) ? "部分完成" : "删除完成") +
+        "：已删除 " + Number(result.deleted || 0) + " 项 · 失败 " + Number(result.failed || 0) +
+        " 项 · 安全拦截 " + Number(result.rejected || 0) + " 项 · 释放 " + fmt(result.freed_size || 0));
+      STATE.apkPicked = new Set();
+      await scanApks();
+    } else {
+      toast("删除结果暂不可用，请稍后重新扫描确认");
+      STATE.apkPicked = new Set();
+      renderApkList();
+    }
+  } catch (e) {
+    toast("安装包删除失败：" + String(e.message || e).slice(0, 70));
+  } finally {
+    if (btn) btn.disabled = STATE.apkPicked.size === 0 || STATE.apkScanIncomplete;
   }
 }
 
