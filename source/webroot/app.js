@@ -674,13 +674,18 @@ async function cleanSelected() {
     const job = await runCleaner(paths);
     toast(`已开始清理 ${picked.length} 个应用，完成后自动刷新`);
     (async () => {
-      const res = await waitCleanerResult(job.out);
-      if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
-      else if (res && res.ok === true) {
-        toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
-        await resetCacheList();
-      } else toast("清理仍在后台执行，列表暂未刷新");
-      btn.disabled = false;
+      try {
+        const res = await waitCleanerResult(job.out);
+        if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+        else if (res && res.ok === true) {
+          toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
+          await resetCacheList();
+        } else toast("清理仍在后台执行，列表暂未刷新");
+      } catch (e) {
+        toast(`缓存清理状态读取失败：${String(e.message || e).slice(0, 45)}`);
+      } finally {
+        btn.disabled = false;
+      }
     })();
   } catch (e) {
     toast(String(e.message || e).slice(0, 60));
