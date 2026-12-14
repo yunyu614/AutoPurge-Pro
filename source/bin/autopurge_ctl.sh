@@ -784,7 +784,7 @@ crond_running() {
 
 get_status_json() {
     init_env
-    local master timed mt logc logsize modres fileorg blacklistc
+    local master timed mt logc logsize modres fileorg blacklistc apk
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
     mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
@@ -792,6 +792,7 @@ get_status_json() {
     logsize=$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")
     modres=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")
     blacklistc=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
+    apk=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "true")
 
     # 布尔值规范化，保证 JSON 合法
     norm_bool() { case "$1" in true) echo true ;; false) echo false ;; *) echo "$2" ;; esac }
@@ -802,6 +803,7 @@ get_status_json() {
     modres=$(norm_bool "$modres" false)
     fileorg=$(norm_bool "$fileorg" false)
     blacklistc=$(norm_bool "$blacklistc" true)
+    apk=$(norm_bool "$apk" true)
     case "$logsize" in 512K|1M|2M|5M|10M) ;; *) logsize=2M ;; esac
 
     local t1 m1 w1 t2 m2 w2
@@ -891,7 +893,8 @@ get_status_json() {
     "log_cleaning": $logc,
     "log_purge_size": "$logsize",
     "module_residue_cleaning": $modres,
-    "blacklist_cleaning": $blacklistc
+    "blacklist_cleaning": $blacklistc,
+    "apk_cleaning": $apk
   },
   "schedule": {
     "mode": "$s_mode",
