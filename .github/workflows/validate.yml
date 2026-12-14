@@ -218,6 +218,26 @@ jobs:
           print("app-size scan uses package dataDir and per-user shared-storage roots")
           PY
 
+      - name: Verify cleanup is blocked for incomplete scans and secondary processes are recognized
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
+          js = Path("source/webroot/app.js").read_text(encoding="utf-8")
+          start = c.index("static int is_running(const char *pkg)")
+          end = c.index("/* 白名单函数定义", start)
+          running = c[start:end]
+          assert 'if (!strcmp(name, pkg)) return 1;' in running
+          assert "name[pkg_len] == ':'" in running
+          assert "STATE.fileScanIncomplete = d.truncated === true || Number(d.errors || 0) > 0;" in js
+          assert 'if (STATE.fileScanIncomplete) { toast("文件扫描不完整或存在读取异常' in js
+          assert 'if (STATE.corpseTruncated || STATE.corpseErrors > 0)' in js
+          assert 'STATE.corpseErrors = Number(c && c.errors || 0);' in js
+          print("Incomplete-scan destructive guards and Android secondary-process matching passed")
+          PY
+
       - name: Test read-only APK archive discovery
         shell: bash
         run: |
