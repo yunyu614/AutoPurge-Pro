@@ -1,23 +1,25 @@
 # AutoPurge Pro
 
-AutoPurge Pro 是面向 Android ARM64 Root 设备的清理与存储管理模块，通过 KernelSU 模块 ZIP 安装，并在模块管理器 WebUI 中操作。
+**Android ARM64 Root 清理与存储管理模块**
+
+AutoPurge Pro 通过 KernelSU 模块 ZIP 安装，在模块管理器 WebUI 中运行。它不是独立 Android APK 应用，模块由 Shell 控制层、C 原生扫描/清理引擎、WebUI 和安装生命周期脚本组成。
 
 ## 功能入口
 
-- **首页**：模块、服务状态与清理概览。
-- **清理**：应用缓存、系统垃圾规则、卸载残留候选。
-- **文件**：存储分析、大文件排行、重复文件识别、安装包扫描。
-- **我的**：黑白名单与 MT 规则、定时任务、外观、历史和日志。
+- **首页**：设备、模块与服务状态，清理概览。
+- **清理**：应用缓存、系统垃圾、卸载残留候选、定时任务与 APK 自动清理。
+- **文件**：共享存储分析、大文件排行、文件类型统计、重复文件识别及 APK / XAPK / APKS / APKM 扫描。
+- **我的**：黑白名单、MT 规则、定时设置、外观、历史、日志与维护入口。
 
 ## 主要能力
 
-- 从系统包清单发现应用，推导多用户 CE、DE 与外部缓存目录。
+- 解析系统包清单，发现应用、UID 与数据目录；支持多 Android 用户的 CE、DE 和外部缓存路径。
 - 应用私有目录只允许精确 cache 路径进入清理流程。
-- 系统垃圾候选按风险等级和精确路径白名单判断清理资格。
+- 系统垃圾候选按风险等级和精确路径 allowlist 判断清理资格。
 - 卸载残留仅在扫描完整且满足安全条件时开放删除。
-- 大文件仅允许用户选择保护范围外的普通文件。
-- 重复文件扫描只读识别，不自动删除。
-- 安装包扫描识别 APK、XAPK、APKS、APKM，支持对允许范围内的已选文件手动删除；ZIP 文件头检查不等于签名验证。
+- 定时 APK 清理仅处理用户配置的共享存储下载目录（最多两层），支持 APK、XAPK、APKS、APKM，并进行路径边界与符号链接检查。
+- 安装包扫描支持只读发现与安全范围内的手动删除；ZIP 文件头检查不等于 APK 签名验证。
+- 大文件支持对保护范围外的普通文件逐项手动处理；重复文件只读识别，不自动删除。
 
 ## 安全边界
 
@@ -33,7 +35,7 @@ AutoPurge Pro 是面向 Android ARM64 Root 设备的清理与存储管理模块�
 
 ## 安装与更新
 
-从 [GitHub Releases](https://github.com/yunyu614/AutoPurge-Pro/releases/latest) 下载 ZIP，在 KernelSU 管理器中本地安装。项目按 KernelSU Modules 官方目录规范准备元数据和不可变 Release 自动发布；首次收录需管理员在 Developer Portal 完成一次性提交与审核。
+从 [GitHub Releases](https://github.com/yunyu614/AutoPurge-Pro/releases/latest) 下载 ZIP，在 KernelSU 管理器中本地安装。项目通过 KernelSU Modules 官方发布 Action 创建不可变 Release；首次收录需管理员在 Developer Portal 完成一次性提交与审核。
 
 ## 风险声明
 

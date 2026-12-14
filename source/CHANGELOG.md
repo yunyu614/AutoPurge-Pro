@@ -1,13 +1,14 @@
 # Source package notes
 
-The installable module is built from this directory. The authoritative project overview and user-facing feature description live in the repository-root README.md and MODULE_DESCRIPTION.md.
+Installable module baseline: **AutoPurge Pro v5.0.1-dev (versionCode 5001)**.
 
-Current baseline: AutoPurge Pro v5.0.1 (versionCode 5001).
+- Module identity: `Clear_Rubbish`
+- Shell control, scheduled tasks and compatibility workers: `bin/`
+- Native scanner source and ARM64 runtime binary: `engine/`
+- Web interface: `webroot/`
+- Installer and lifecycle scripts: `install.sh`, `service.sh`, `uninstall.sh`
+- Module metadata: `module.prop`
 
-- Shell control and scheduling: bin/
-- Native scanner source and runtime binary: engine/
-- Web interface: webroot/
-- Installer and lifecycle scripts: install.sh, service.sh, uninstall.sh
-- Module metadata: module.prop
+The scheduled APK cleanup option is part of this baseline. It is controlled by `apk_cleaning` and limited to the configured shared-storage download directory. Do not remove its installer, configuration, UI or worker path.
 
-The native scanner is rebuilt from autopurge_scan.c by CI with the pinned Android NDK. Do not remove runtime binaries or libraries merely because they are compiled artifacts: some are required by the installed module. Historical ZIPs are not source dependencies and are kept out of this directory.
+The native scanner binary is rebuilt from `autopurge_scan.c` by CI with the pinned Android NDK. Do not remove runtime binaries or libraries merely because they are compiled artifacts: some are required by the installed module. Historical ZIP archives are not source dependencies and are kept out of the repository root.

@@ -1,7 +1,6 @@
 id=Clear_Rubbish
 name=AutoPurge Pro
-version=v5.0.1
+version=v5.0.1-dev
 versionCode=5001
 author=liancan
-description=Android ARM64 Root cleaner and storage manager with WebUI
-updateJson=https://modules.kernelsu.org/api/v1/modules/Clear_Rubbish/update.json
+description=KernelSU Root cleanup module with WebUI, safe cache scanning and storage analysis

@@ -29,17 +29,75 @@ jobs:
             sh -n "$file"
           done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' -o -path 'source/Configuration_File/自定义定时设置/Timing_Settings' \) -print0)
 
-      - name: Verify automatic APK cleanup is removed
+      - name: Test configured APK cleanup boundaries and module-backup preview
         shell: bash
         run: |
           set -euo pipefail
-          if grep -R -n -E 'apk_cleaning|clean_apk_packages|swApkClean' source; then
-            echo "obsolete automatic APK cleanup path remains" >&2
-            exit 1
-          fi
-          grep -q '安装包扫描' source/webroot/index.html
-          grep -q 'deleteSelectedApks' source/webroot/app.js
-          echo "manual APK archive discovery/deletion UI retained; automatic cleanup removed"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/module/bin" "$tmp/config/名单配置" "$tmp/config/自定义定时设置" "$tmp/storage/Download/nested" "$tmp/outside"
+          cat > "$tmp/config/配置.conf" <<'EOF'
+          master_switch=true
+          blacklist_cleaning=false
+          mt_cleaning=false
+          module_residue_cleaning=false
+          apk_cleaning=false
+          EOF
+          printf 'storage_root=%s\ndownload=%s\n' "$tmp/storage" "$tmp/storage/Download" > "$tmp/config/FilePaths.conf"
+          # No-op stubs ensure the test exercises only the APK cleanup branch.
+          printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/TimingClear"
+          printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/MTClear"
+          chmod +x "$tmp/module/bin/TimingClear" "$tmp/module/bin/MTClear"
+          printf 'top-level-apk' > "$tmp/storage/Download/top.apk"
+          printf 'upper-apk' > "$tmp/storage/Download/UPPER.APK"
+          printf 'nested-apk' > "$tmp/storage/Download/nested/inside.apk"
+          printf 'xapk' > "$tmp/storage/Download/nested/bundle.xapk"
+          printf 'apks' > "$tmp/storage/Download/nested/split.apks"
+          printf 'apkm' > "$tmp/storage/Download/nested/modular.apkm"
+          printf 'keep-me' > "$tmp/storage/Download/keep.txt"
+          printf 'outside-apk' > "$tmp/outside/outside.apk"
+          ln -s "$tmp/outside" "$tmp/storage/Download/linked"
+
+          # The setting remains writable and controls only the configured Download tree.
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh set_config apk_cleaning true > "$tmp/config-result.json"
+          python3 - "$tmp/config/配置.conf" <<'PY'
+          import sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          assert "apk_cleaning=true" in text, text
+          PY
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh clean auto > "$tmp/clean-result.txt"
+
+          python3 - "$tmp/storage/Download/top.apk" "$tmp/storage/Download/UPPER.APK" "$tmp/storage/Download/nested/inside.apk" "$tmp/storage/Download/nested/bundle.xapk" "$tmp/storage/Download/nested/split.apks" "$tmp/storage/Download/nested/modular.apkm" "$tmp/storage/Download/keep.txt" "$tmp/outside/outside.apk" "$tmp/module/sample.bak" <<'PY'
+          import os, sys
+          top, upper, nested, xapk, apks, apkm, keep, outside, backup = sys.argv[1:]
+          assert not os.path.exists(top), "configured top-level APK was not cleaned"
+          assert not os.path.exists(upper), "uppercase APK extension was not cleaned"
+          assert not os.path.exists(nested), "configured nested APK was not cleaned"
+          assert not os.path.exists(xapk), "XAPK was not cleaned"
+          assert not os.path.exists(apks), "APKS was not cleaned"
+          assert not os.path.exists(apkm), "APKM was not cleaned"
+          assert os.path.exists(keep), "non-APK file was incorrectly deleted"
+          assert os.path.exists(outside), "symlink target APK was incorrectly deleted"
+          print("configured APK cleanup boundary tests passed")
+          PY
+
+          # Preview remains read-only and limited to module-owned backup files.
+          printf 'module-backup' > "$tmp/module/sample.bak"
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh set_config module_residue_cleaning true > /dev/null
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh preview_cleanup > "$tmp/preview.json"
+          python3 - "$tmp/preview.json" "$tmp/module/sample.bak" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["status"] == "ok", result
+          assert result["scope"] == "module_backups_only", result
+          assert result["count"] == 1, result
+          assert os.path.exists(sys.argv[2]), "preview must not delete module backup"
+          print("module-backup preview remains read-only")
+          PY
 
       - name: Test cleanup executor mutual exclusion
         shell: bash
@@ -578,7 +636,7 @@ jobs:
           preserve = install.index('if [ "$CONFIG_WAS_PRESENT" = "false" ]; then')
           end = install.index('\n    fi', preserve)
           wizard = install[preserve:end]
-          for key in ("master_switch", "timed_cleaning", "module_residue_cleaning"):
+          for key in ("master_switch", "timed_cleaning", "apk_cleaning", "module_residue_cleaning"):
               assert f'set_conf "{key}"' in wizard, key
           assert "tr '\\000' ' '" in uninstall, "uninstall must decode /proc cmdline NUL separators"
           assert "tr -d ' \\r\\n'" in uninstall, "uninstall PID parsing must strip whitespace"
