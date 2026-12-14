@@ -119,6 +119,48 @@ jobs:
           print("APK archive discovery tests passed")
           PY
 
+      - name: Test system-rule cleanup eligibility and whitelist
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=/data/anr
+          sudo mkdir -p "$root" /data/log /data/system/dropbox /data/miui/debug_log
+          trap 'sudo rm -rf "$root" /data/log /data/system/dropbox /data/miui/debug_log' EXIT
+          printf 'anr' | sudo tee "$root/test.trace" >/dev/null
+          printf 'general-log' | sudo tee /data/log/test.log >/dev/null
+          printf 'dropbox' | sudo tee /data/system/dropbox/test.log >/dev/null
+          printf 'vendor-debug' | sudo tee /data/miui/debug_log/test.log >/dev/null
+          rules="$(mktemp)"
+          whitelist="$(mktemp)"
+          trap 'sudo rm -rf "$root" /data/log /data/system/dropbox /data/miui/debug_log; rm -f "$rules" "$whitelist"' EXIT
+          cat > "$rules" <<'EOF'
+          [common]
+          /data/anr|L2|ANR traces
+          /data/log|L2|Broad system log root
+          /data/system/dropbox|L2|Protected dropbox
+          /data/miui/debug_log|L3|Manual-only vendor debug
+          EOF
+          : > "$whitelist"
+          /tmp/autopurge_scan_check system --rules "$rules" --whitelist "$whitelist" > /tmp/autopurge-system-rules.json
+          python3 - /tmp/autopurge-system-rules.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          items = {item["path"]: item for item in result["items"]}
+          assert items["/data/anr"]["cleanup_allowed"] is True, items
+          assert items["/data/log"]["cleanup_allowed"] is False, items
+          assert items["/data/system/dropbox"]["cleanup_allowed"] is False, items
+          assert items["/data/miui/debug_log"]["cleanup_allowed"] is False, items
+          PY
+          echo /data/anr > "$whitelist"
+          /tmp/autopurge_scan_check system --rules "$rules" --whitelist "$whitelist" > /tmp/autopurge-system-whitelist.json
+          python3 - /tmp/autopurge-system-whitelist.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          item = next(x for x in result["items"] if x["path"] == "/data/anr")
+          assert item["cleanup_allowed"] is False, item
+          print("system rule eligibility tests passed")
+          PY
+
       - name: Test native cleanup boundaries and symlink containment
         shell: bash
         run: |
