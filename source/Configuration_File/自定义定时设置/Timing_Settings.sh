@@ -17,6 +17,7 @@ CRON_DIR="$MODDIR/cron.d"
 CRON_FILE="$CRON_DIR/root"
 TMP_FILE="$CRON_FILE.tmp"
 PID_FILE="$MODDIR/cron.pid"
+START_FILE="$MODDIR/cron.starttime"
 LOG_FILE="$MODDIR/cron.log"
 INTERVAL_DAEMON="$MODDIR/bin/interval_daemon.sh"
 SCHED_VERSION=2
@@ -84,17 +85,31 @@ find_busybox() {
   return 1
 }
 
+proc_start_time() {
+  local pid="$1"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$pid/stat" ] || return 1
+  sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{ if ($20 ~ /^[0-9]+$/) print $20; else exit 1 }'
+}
+
 pid_is_ours() {
-  local pid="$1" cmdline=""
+  local pid="$1" cmdline="" expected_start="" actual_start=""
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
-  if [ -r "/proc/$pid/cmdline" ]; then
-    cmdline="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
-    case "$cmdline" in *crond*"$CRON_DIR"*) return 0 ;; esac
-    return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  cmdline="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
+  case "$cmdline" in *crond*"$CRON_DIR"*) ;; *) return 1 ;; esac
+  expected_start="$(cat "$START_FILE" 2>/dev/null | tr -d ' \r\n')"
+  actual_start="$(proc_start_time "$pid" 2>/dev/null)"
+  [ -n "$actual_start" ] || return 1
+  if [ -n "$expected_start" ]; then
+    [ "$actual_start" = "$expected_start" ] || return 1
+  else
+    # Upgrade compatibility: adopt only a process whose command line is verified.
+    printf '%s\n' "$actual_start" > "$START_FILE.tmp" 2>/dev/null &&
+      mv -f "$START_FILE.tmp" "$START_FILE" 2>/dev/null || return 1
   fi
-  # Never signal or report an unverified PID; a stale PID may have been reused.
-  return 1
+  return 0
 }
 
 stop_crond() {
@@ -109,7 +124,7 @@ stop_crond() {
     done
     kill -9 "$pid" 2>/dev/null
   fi
-  rm -f "$PID_FILE"
+  rm -f "$PID_FILE" "$START_FILE" "$START_FILE.tmp"
 
   # Upgrade compatibility: v2.4.1 and earlier started daemonized crond
   # without a PID file. Stop only processes whose command line names this
@@ -268,7 +283,7 @@ if [ -f "$PID_FILE" ]; then
     fi
     exit 0
   fi
-  rm -f "$PID_FILE"
+  rm -f "$PID_FILE" "$START_FILE" "$START_FILE.tmp"
 fi
 
 BB="$(find_busybox)" || { echo "错误：未找到包含 crond applet 的 BusyBox；Cron 配置已保存但未启动"; exit 1; }
@@ -289,12 +304,14 @@ if ! printf '%s\n' "$CROND_PID" > "$PID_FILE"; then
   echo "错误：无法写入 Cron PID 文件；定时服务已停止"
   exit 1
 fi
-chmod 600 "$PID_FILE" 2>/dev/null
+proc_start_time "$CROND_PID" > "$START_FILE.tmp" 2>/dev/null || :
+[ ! -s "$START_FILE.tmp" ] || mv -f "$START_FILE.tmp" "$START_FILE"
+chmod 600 "$PID_FILE" "$START_FILE" 2>/dev/null
 sleep 1
 if pid_is_ours "$CROND_PID"; then
   echo "定时任务已启动并确认运行：每天 $(printf '%02d:%02d' "$HOUR" "$MINUTE")（PID $CROND_PID）"
   exit 0
 fi
-rm -f "$PID_FILE"
+rm -f "$PID_FILE" "$START_FILE" "$START_FILE.tmp"
 echo "错误：crond 启动后立即退出；请检查 BusyBox 版本及 $LOG_FILE"
 exit 1
