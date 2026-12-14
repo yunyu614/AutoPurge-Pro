@@ -159,7 +159,7 @@ release_daemon_lock() {
     rm -f "$LOCK_DIR/pid" "$LOCK_DIR/starttime" 2>/dev/null
     rmdir "$LOCK_DIR" 2>/dev/null
     current=$(read_pid)
-    [ "$current" = "$" ] && rm -f "$PID_FILE" "$START_FILE"
+    [ "$current" = "$$" ] && rm -f "$PID_FILE" "$START_FILE"
 }
 
 stop_daemon() {
