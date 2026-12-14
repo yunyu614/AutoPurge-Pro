@@ -127,7 +127,7 @@ acquire_daemon_lock() {
         [ -n "$actual_start" ] || { rmdir "$recovery" 2>/dev/null; return 1; }
     fi
     current=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
-    if [ "$current" != "$owner" ] || [ "$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')" != "$owner_start" ] || { actual_start=$(proc_start_time "$owner" 2>/dev/null); [ -n "$actual_start" ] && [ "$actual_start" = "$owner_start" ] && pid_is_daemon "$owner"; }; then
+    if [ "$current" != "$owner" ] || [ "$(cat "$LOCK_DIR/starttime" 2>/dev/null | tr -d ' \r\n')" != "$owner_start" ] || { actual_start=$(proc_start_time "$owner" 2>/dev/null); [ -n "$actual_start" ] && { [ -z "$owner_start" ] || [ "$actual_start" = "$owner_start" ]; } && pid_is_daemon "$owner"; }; then
         rmdir "$recovery" 2>/dev/null
         return 1
     fi
