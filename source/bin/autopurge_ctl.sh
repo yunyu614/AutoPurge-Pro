@@ -104,7 +104,7 @@ set_conf_val() {
     # $1=key $2=value $3=file；仅允许白名单键和值，临时文件替换避免半写入。
     local key="$1" value="$2" file="$3" tmp
     case "$key" in
-        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning)
+        master_switch|timed_cleaning|mt_cleaning|log_cleaning|module_residue_cleaning|blacklist_cleaning)
             case "$value" in true|false) ;; *) return 1 ;; esac
             ;;
         log_purge_size)
@@ -296,7 +296,6 @@ timed_cleaning=true
 mt_cleaning=true
 log_cleaning=true
 log_purge_size=2M
-apk_cleaning=true
 module_residue_cleaning=true
 blacklist_cleaning=true
 EOF_MAINCONF
@@ -367,42 +366,6 @@ sync_module_prop() {
 }
 
 # ---------------------------------------------------------------- 清理 helpers
-
-clean_apk_packages() {
-    local sw now_str p download_path storage_root
-    sw=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "false")
-    [ "$sw" = "true" ] || return 0
-
-    # 仅清理用户明确配置的下载目录；不扫描其他应用私有缓存/数据目录。
-    storage_root=$(get_path_val storage_root "/storage/emulated/0")
-    [ -d "$storage_root" ] || storage_root="/sdcard"
-    if is_protected_system_path "$storage_root"; then
-        log_event "$CLEAR_LOG" "[APK清理] 跳过受保护的存储根目录: $storage_root"
-        return 0
-    fi
-    download_path=$(get_path_val download "$storage_root/Download")
-    if ! path_is_child_of "$download_path" "$storage_root" || path_has_symlink_component "$download_path" "$storage_root"; then
-        log_event "$CLEAR_LOG" "[APK清理] 跳过不在存储根目录内的下载路径: $download_path"
-        return 0
-    fi
-    [ -d "$download_path" ] || return 0
-    [ ! -L "$download_path" ] || {
-        log_event "$CLEAR_LOG" "[APK清理] 跳过符号链接目录: $download_path"
-        return 0
-    }
-
-    now_str=$(date '+%Y-%m-%d %H:%M:%S')
-    find "$download_path" -maxdepth 2 -type f -name "*.apk" -print 2>/dev/null |
-    while IFS= read -r apk; do
-        [ -f "$apk" ] && [ ! -L "$apk" ] || continue
-        case "$apk" in "$download_path"/*) ;; *) continue ;; esac
-        path_has_symlink_component "$apk" "$storage_root" && continue
-        if rm -f "$apk" 2>/dev/null; then
-            printf '%s %s\n' "$now_str" "[APK清理] 删除安装包: $apk" >> "$CLEAR_LOG"
-            printf '%s | APK清理 | %s\n' "$now_str" "$apk" >> "$HISTORY_LOG"
-        fi
-    done
-}
 
 clean_module_residues() {
     local sw now_str stale
@@ -533,7 +496,6 @@ do_cleanup() {
         fi
     fi
 
-    clean_apk_packages
     clean_module_residues
 
     local after_dirs after_files
@@ -775,13 +737,12 @@ crond_running() {
 
 get_status_json() {
     init_env
-    local master timed mt logc logsize apkc modres fileorg blacklistc
+    local master timed mt logc logsize modres fileorg blacklistc
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
     mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
     logc=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
     logsize=$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")
-    apkc=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "false")
     modres=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")
     blacklistc=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
 
@@ -791,7 +752,6 @@ get_status_json() {
     timed=$(norm_bool "$timed" true)
     mt=$(norm_bool "$mt" true)
     logc=$(norm_bool "$logc" true)
-    apkc=$(norm_bool "$apkc" false)
     modres=$(norm_bool "$modres" false)
     fileorg=$(norm_bool "$fileorg" false)
     blacklistc=$(norm_bool "$blacklistc" true)
@@ -883,7 +843,6 @@ get_status_json() {
     "mt_cleaning": $mt,
     "log_cleaning": $logc,
     "log_purge_size": "$logsize",
-    "apk_cleaning": $apkc,
     "module_residue_cleaning": $modres,
     "blacklist_cleaning": $blacklistc
   },
@@ -932,35 +891,21 @@ EOF_STATUS
 
 preview_cleanup() {
     init_env
-    local list_tmp path size count=0 bytes=0 shown=0 first=1 kind download_path storage_root apk_sw residue_sw
+    local list_tmp path size count=0 bytes=0 shown=0 first=1
     list_tmp="$CONFIG_DIR/.preview_list.$$"
     : > "$list_tmp" || { echo '{"status":"error","message":"cannot create preview list"}'; return 1; }
 
-    apk_sw=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "false")
-    residue_sw=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")
-
-    if [ "$apk_sw" = "true" ]; then
-        storage_root=$(get_path_val storage_root "/storage/emulated/0")
-        [ -d "$storage_root" ] || storage_root="/sdcard"
-        if is_protected_system_path "$storage_root"; then
-            storage_root="/storage/emulated/0"
-        fi
-        download_path=$(get_path_val download "$storage_root/Download")
-        if path_is_child_of "$download_path" "$storage_root" && ! path_has_symlink_component "$download_path" "$storage_root" && [ -d "$download_path" ]; then
-            find "$download_path" -maxdepth 2 -type f -name "*.apk" -print 2>/dev/null >> "$list_tmp"
-        fi
-    fi
-
-    if [ "$residue_sw" = "true" ] && [ -n "$MODDIR" ] && [ -d "$MODDIR" ] && [ ! -L "$MODDIR" ]; then
+    # 预览仅包含模块自身的备份文件；不扫描或删除用户下载的 APK 安装包。
+    if [ "$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")" = "true" ] &&
+       [ -n "$MODDIR" ] && [ -d "$MODDIR" ] && [ ! -L "$MODDIR" ]; then
         find "$MODDIR" -type f \( -name "*.bak" -o -name "*.backup" \) -print 2>/dev/null >> "$list_tmp"
     fi
 
-    printf '{"status":"ok","scope":"shell_managed_only","count":'
+    printf '{"status":"ok","scope":"module_backups_only","count":'
     count=$(wc -l < "$list_tmp" 2>/dev/null | tr -d ' ')
     case "$count" in ''|*[!0-9]*) count=0 ;; esac
     printf '%s,"bytes":' "$count"
 
-    # 逐项统计真实逻辑大小；JSON 明细最多返回 100 条，防止大目录撑爆 WebView。
     while IFS= read -r path; do
         [ -f "$path" ] && [ ! -L "$path" ] || continue
         size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
@@ -974,19 +919,16 @@ preview_cleanup() {
         [ "$shown" -lt 100 ] || continue
         size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
         case "$size" in ''|*[!0-9]*) size=0 ;; esac
-        kind=apk
-        case "$path" in "$MODDIR"/*) kind=module_backup ;; esac
         [ "$first" -eq 1 ] || printf ','
         first=0
-        printf '{"type":"%s","path":"%s","size":%s}' "$kind" "$(json_escape "$path")" "$size"
+        printf '{"type":"module_backup","path":"%s","size":%s}' "$(json_escape "$path")" "$size"
         shown=$((shown + 1))
     done < "$list_tmp"
     rm -f "$list_tmp"
     printf '],"shown":%s,"truncated":' "$shown"
     if [ "$count" -gt 100 ]; then printf 'true'; else printf 'false'; fi
-    printf ',"note":"仅预览 Shell 可识别的 APK 与本模块备份文件；TimingClear/MTClear 等闭源程序的清理目标不在预览范围内，且本命令不会删除文件。"}\n'
+    printf ',"note":"仅预览本模块目录内的备份文件；用户下载目录中的 APK 安装包不属于清理目标。"}\n'
 }
-
 get_version_json() {
     local ver code
     ver=$(get_conf_val "version" "$MODDIR/module.prop" "unknown")
