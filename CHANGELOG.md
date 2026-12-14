@@ -1,10 +1,15 @@
 # AutoPurge Pro 项目变更记录
 
-AutoPurge Pro 是面向 Android Root 环境的清理、文件整理与自动维护项目，采用 Shell 后台任务与 WebUI 统一管理。本文记录项目功能、实现和兼容性随时间的演进；版本号仅标识发布节点。项目整体介绍请先阅读 [README](README.md)，当前可安装版本请查看 [GitHub Releases](https://github.com/yunyu614/AutoPurge-Pro/releases)。
+AutoPurge Pro 是通过 KernelSU 等 Root 模块管理器安装的 Android 清理模块，采用 Shell 后台任务、C 原生扫描引擎与模块 WebUI 协同工作；不是独立 Android APK 应用。本文记录项目功能、实现和兼容性随时间的演进；版本号仅标识发布节点。项目整体介绍请先阅读 [README](README.md)，当前可安装版本请查看 [GitHub Releases](https://github.com/yunyu614/AutoPurge-Pro/releases)。
 
 ---
 
-## 未发布：v5.0 重构进行中
+## 未发布：v5.0.0-dev 重构进行中
+
+### 模块形态与版本元数据
+- 明确产品交付形态为 Root 模块 ZIP；不构建、不分发独立 Android APK。
+- 文件页 APK 扫描仅用于只读发现用户存储中的安装包文件，不代表本项目是 APK 应用。
+- README、模块描述、module.prop 与原生扫描器版本同步到 v5.0.0-dev。
 
 ### 本轮已落地
 - 清理引擎不再把 `/data/user/0`、`/data/user_de/0`、`/cache`、`/data/log` 等父目录作为递归清理根；应用私有目录只接受精确的 `<package>/cache` 路径。
