@@ -1241,7 +1241,7 @@ static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap
 static int cmd_storage(const char *root) {
     char resolved[PATH_LEN];
     if (resolve_shared_scan_root(root, resolved, sizeof(resolved)) != 0) {
-        fprintf(stderr, "ERR inaccessible shared-storage root: %s (%s)\\n",
+        fprintf(stderr, "ERR inaccessible shared-storage root: %s (%s)\n",
             root ? root : "(null)", strerror(errno));
         return 1;
     }
