@@ -453,7 +453,7 @@ jobs:
           printf 'outside-secret' > "$outside/secret.txt"
           sudo ln -s "$outside" "$root/linked"
           sudo ln -s "$outside" "$system_dir/linked"
-          { printf '%s\\n' "$root/remove.bin"; printf '%s\\n' "$protected_file"; printf '%s\\n' "$android_protected_file"; printf '%s\\n' "$root/linked/secret.txt"; printf '%s\\n' "$system_file"; printf '%s\\n' "$system_dir"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
+          { printf '%s\n' "$root/remove.bin"; printf '%s\n' "$protected_file"; printf '%s\n' "$android_protected_file"; printf '%s\n' "$root/linked/secret.txt"; printf '%s\n' "$system_file"; printf '%s\n' "$system_dir"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
           python3 - /tmp/autopurge-shared-file-delete.json "$root/remove.bin" "$outside/secret.txt" "$system_file" "$system_dir" <<'PY'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
