@@ -1,6 +1,6 @@
 id=Clear_Rubbish
 name=AutoPurge Pro
-version=v5.0.1-dev
+version=v5.0.1
 versionCode=5001
 author=liancan
 description=Android ARM64 Root cleaner and storage manager with WebUI
