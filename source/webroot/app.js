@@ -1,4 +1,4 @@
-/* AutoPurge Pro 3.0 — 界面控制器（alpha6）
+/* AutoPurge Pro v5.0.1 — WebUI 控制器
  * 数据全部来自后台 JSON；本地只做选择状态与渲染。
  */
 
