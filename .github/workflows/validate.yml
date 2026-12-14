@@ -100,7 +100,11 @@ jobs:
           root="$(mktemp -d)"
           trap 'rm -rf "$root"' EXIT
           mkdir -p "$root/nested"
-          printf 'PK\003\004valid' > "$root/nested/good.APK"
+          python3 - "$root/nested/good.APK" <<'PY'
+          import sys
+          with open(sys.argv[1], "wb") as f:
+              f.write(bytes((0x50, 0x4b, 0x03, 0x04)) + b"valid")
+          PY
           printf 'not-a-zip' > "$root/broken.apkm"
           ln -s "$root" "$root/nested/loop"
           /tmp/autopurge_scan_check apk "$root" --limit 20 > "$root/result.json"
