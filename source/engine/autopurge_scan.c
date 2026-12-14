@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <time.h>
 #include <stdint.h>
+#include <fcntl.h>
 
 #define MAX_APPS 512
 #define PKG_LEN 160
@@ -604,26 +605,20 @@ static int cmd_system(const char *rules_file) {
  * 免得应用下次启动因为缓存目录缺失而重建失败。
  */
 
+/* 这里只列出已确认可作为清理候选的系统日志子目录。
+ * 应用私有目录不在此列表中，必须通过下方精确 cache 路径校验。
+ * 不允许把 /cache、/data/log、/data/user/0 等父目录作为递归清理根。
+ */
 static const char *g_allowed_roots[] = {
-    "/data/user/0",
-    "/data/user_de/0",
-    "/data/media/0/Android/data",
-    "/storage/emulated/0/Android/data",
-    "/sdcard/Android/data",
     "/data/anr",
     "/data/tombstones",
-    "/data/system/dropbox",
     "/data/vendor/log",
     "/data/miui/logs",
     "/data/xiaomi/logs",
     "/data/miui/debug_log",
-    "/storage/emulated/0/MIUI/debug_log",
-    "/storage/emulated/0/MIUI/log",
-    "/data/log",
     "/data/oppo/log",
     "/data/oplus/log",
     "/data/vivo/log",
-    "/cache",
 };
 #define ALLOWED_ROOT_COUNT ((int)(sizeof(g_allowed_roots)/sizeof(g_allowed_roots[0])))
 
@@ -788,50 +783,122 @@ static int whitelist_pkg_match(const char *pkg) {
     return 0;
 }
 
+/* 应用私有目录只允许精确的 cache 子目录，不能接受其父目录、
+ * cache 的上级目录、code_cache 或任意自定义子目录。
+ */
+static int is_exact_app_cache_path(const char *path) {
+    const char *roots[] = {"/data/user/0/", "/data/user_de/0/"};
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+        size_t n = strlen(roots[i]);
+        if (strncmp(path, roots[i], n) != 0) continue;
+        const char *pkg = path + n;
+        const char *slash = strchr(pkg, '/');
+        if (!slash || slash == pkg || strchr(slash + 1, '/')) return 0;
+        return strcmp(slash, "/cache") == 0;
+    }
+    return 0;
+}
+
+static int is_exact_shared_cache_path(const char *path) {
+    const char *roots[] = {
+        "/data/media/0/Android/data/",
+        "/storage/emulated/0/Android/data/",
+        "/sdcard/Android/data/"
+    };
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+        size_t n = strlen(roots[i]);
+        if (strncmp(path, roots[i], n) != 0) continue;
+        const char *pkg = path + n;
+        const char *slash = strchr(pkg, '/');
+        if (!slash || slash == pkg || strchr(slash + 1, '/')) return 0;
+        return strcmp(slash, "/cache") == 0;
+    }
+    return 0;
+}
+
 static int path_is_allowed(const char *path) {
     for (int i = 0; i < PROTECTED_COUNT; i++)
         if (str_prefix(path, g_protected_prefix[i])) return 0;
     for (int i = 0; i < PROTECTED_SUBSTR_COUNT; i++)
         if (has_segment(path, g_protected_segment[i])) return 0;
-    if (!android_data_cache_only(path)) return 0;
     if (whitelist_path_match(path)) return 0;
+
+    if (is_exact_app_cache_path(path) || is_exact_shared_cache_path(path))
+        return 1;
+
     for (int i = 0; i < ALLOWED_ROOT_COUNT; i++) {
         const char *r = g_allowed_roots[i];
         size_t rl = strlen(r);
-        if (strncmp(path, r, rl) == 0 && (path[rl] == '\0' || path[rl] == '/')) return 1;
+        if (strncmp(path, r, rl) == 0 && path[rl] == '/') return 1;
     }
     return 0;
 }
 
-/* 清空目录内容但保留目录本身 */
-static uint64_t clear_dir_contents(const char *path, int *removed, int *failed) {
-    DIR *d = opendir(path);
-    if (!d) { (*failed)++; return 0; }
+/* 基于目录 fd 的递归清理。
+ * openat(O_NOFOLLOW) 防止目录项被替换成软链后逃逸；
+ * unlinkat 相对已打开的父目录操作，避免拼接路径产生的 TOCTOU 窗口。
+ * 仅清空已打开目录，不跟随任何符号链接。
+ */
+static uint64_t clear_dir_fd(int dirfd, int *removed, int *failed) {
+    int scanfd = dup(dirfd);
+    if (scanfd < 0) { (*failed)++; return 0; }
+    DIR *d = fdopendir(scanfd);
+    if (!d) { close(scanfd); (*failed)++; return 0; }
     uint64_t freed = 0;
     struct dirent *e;
-    char child[PATH_LEN * 2];
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        snprintf(child, sizeof(child), "%s/%.200s", path, e->d_name);
         struct stat st;
-        if (lstat(child, &st) != 0) { (*failed)++; continue; }
+        if (fstatat(dirfd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            (*failed)++;
+            continue;
+        }
         if (S_ISLNK(st.st_mode)) {
-            /* 软链只删链接本身，绝不跟随 */
-            if (unlink(child) == 0) { (*removed)++; }
+            if (unlinkat(dirfd, e->d_name, 0) == 0) (*removed)++;
             else (*failed)++;
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
-            uint64_t sub = clear_dir_contents(child, removed, failed);
-            if (rmdir(child) == 0) freed += sub;
-            else { (*failed)++; }
+            int childfd = openat(dirfd, e->d_name,
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (childfd < 0) { (*failed)++; continue; }
+            struct stat opened;
+            if (fstat(childfd, &opened) != 0 ||
+                opened.st_dev != st.st_dev || opened.st_ino != st.st_ino) {
+                close(childfd);
+                (*failed)++;
+                continue;
+            }
+            freed += clear_dir_fd(childfd, removed, failed);
+            close(childfd);
+            if (unlinkat(dirfd, e->d_name, AT_REMOVEDIR) != 0) (*failed)++;
         } else if (S_ISREG(st.st_mode)) {
-            uint64_t sz = (uint64_t)st.st_size;
-            if (unlink(child) == 0) { freed += sz; (*removed)++; }
-            else (*failed)++;
+            if (unlinkat(dirfd, e->d_name, 0) == 0) {
+                freed += (uint64_t)st.st_size;
+                (*removed)++;
+            } else (*failed)++;
+        } else {
+            /* socket、FIFO、设备节点等特殊文件一律保留 */
+            (*failed)++;
         }
     }
     closedir(d);
+    return freed;
+}
+
+static uint64_t clear_dir_contents(const char *path, int *removed, int *failed) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { (*failed)++; return 0; }
+    struct stat before, after;
+    if (lstat(path, &before) != 0 || fstat(fd, &after) != 0 ||
+        !S_ISDIR(before.st_mode) || before.st_dev != after.st_dev ||
+        before.st_ino != after.st_ino) {
+        close(fd);
+        (*failed)++;
+        return 0;
+    }
+    uint64_t freed = clear_dir_fd(fd, removed, failed);
+    close(fd);
     return freed;
 }
 
