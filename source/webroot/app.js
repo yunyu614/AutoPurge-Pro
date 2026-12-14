@@ -632,7 +632,7 @@ function toggleCorpse(path, on) {
 
 async function cleanCorpse() {
   if (!STATE.corpsePicked.size) { toast("没有选中残留"); return; }
-  if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？只删除这些目录，不动其他文件。`)) return;
+  if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？将清空所选目录内容并保留目录本身，不动其他路径。`)) return;
   const paths = [...STATE.corpsePicked].filter((p) =>
     STATE.corpse.some((x) => x.path === p && (x.cleanup_allowed === true || x.manual_confirm_only === true)));
   if (!paths.length) { toast("没有可人工确认的残留目录"); return; }
