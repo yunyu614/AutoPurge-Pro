@@ -454,7 +454,7 @@ jobs:
           import re
           from pathlib import Path
           headers = Path("/tmp/autopurge-elf-program-headers.txt").read_text()
-          tls = [line for line in headers.splitlines() if re.match(r"\\s*TLS\\s", line)]
+          tls = [line for line in headers.splitlines() if re.match(r"\s*TLS\s", line)]
           for line in tls:
               fields = line.split()
               align = int(fields[-1], 16)
