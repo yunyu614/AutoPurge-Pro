@@ -163,6 +163,23 @@ jobs:
           print("Android shared-storage scans use the physical media path")
           PY
 
+      - name: Verify uninstall-residue scan reports permission failures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
+          start = c.index("static int cmd_corpse(void)")
+          end = c.index("/*\\n * 品牌检测", start)
+          corpse = c[start:end]
+          assert 'resolve_shared_scan_root("/sdcard", shared_root' in corpse
+          assert 'if (errno != ENOENT && errno != ENOTDIR) g_err_count++;' in corpse
+          assert 'written < 0 || (size_t)written >= sizeof(full)' in corpse
+          assert 'g_err_count);' in corpse
+          print("Residue scan root fallback and incomplete-scan error reporting passed")
+          PY
+
       - name: Test read-only APK archive discovery
         shell: bash
         run: |
