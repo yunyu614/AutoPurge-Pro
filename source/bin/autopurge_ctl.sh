@@ -1188,9 +1188,19 @@ clean_scan() {
         echo '{"ok":false,"error":"engine_missing"}'
         return 1
     fi
-    local apply_flag=""
+
+    # 与定时/手动清理共用同一把锁，避免两个删除执行器同时操作同一目录。
+    if ! acquire_clean_lock; then
+        echo '{"ok":false,"error":"already_running"}'
+        return 0
+    fi
+
+    local apply_flag="" rc
     [ "$mode" = "apply" ] && apply_flag="--apply"
     "$eng" clean $apply_flag --whitelist "$WHITELIST"
+    rc=$?
+    release_clean_lock
+    return "$rc"
 }
 
 case "$1" in
