@@ -49,7 +49,11 @@ jobs:
           printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/MTClear"
           chmod +x "$tmp/module/bin/TimingClear" "$tmp/module/bin/MTClear"
           printf 'top-level-apk' > "$tmp/storage/Download/top.apk"
+          printf 'upper-apk' > "$tmp/storage/Download/UPPER.APK"
           printf 'nested-apk' > "$tmp/storage/Download/nested/inside.apk"
+          printf 'xapk' > "$tmp/storage/Download/nested/bundle.xapk"
+          printf 'apks' > "$tmp/storage/Download/nested/split.apks"
+          printf 'apkm' > "$tmp/storage/Download/nested/modular.apkm"
           printf 'keep-me' > "$tmp/storage/Download/keep.txt"
           printf 'outside-apk' > "$tmp/outside/outside.apk"
           ln -s "$tmp/outside" "$tmp/storage/Download/linked"
@@ -65,11 +69,15 @@ jobs:
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh clean auto > "$tmp/clean-result.txt"
 
-          python3 - "$tmp/storage/Download/top.apk" "$tmp/storage/Download/nested/inside.apk" "$tmp/storage/Download/keep.txt" "$tmp/outside/outside.apk" "$tmp/module/sample.bak" <<'PY'
+          python3 - "$tmp/storage/Download/top.apk" "$tmp/storage/Download/UPPER.APK" "$tmp/storage/Download/nested/inside.apk" "$tmp/storage/Download/nested/bundle.xapk" "$tmp/storage/Download/nested/split.apks" "$tmp/storage/Download/nested/modular.apkm" "$tmp/storage/Download/keep.txt" "$tmp/outside/outside.apk" "$tmp/module/sample.bak" <<'PY'
           import os, sys
-          top, nested, keep, outside, backup = sys.argv[1:]
+          top, upper, nested, xapk, apks, apkm, keep, outside, backup = sys.argv[1:]
           assert not os.path.exists(top), "configured top-level APK was not cleaned"
+          assert not os.path.exists(upper), "uppercase APK extension was not cleaned"
           assert not os.path.exists(nested), "configured nested APK was not cleaned"
+          assert not os.path.exists(xapk), "XAPK was not cleaned"
+          assert not os.path.exists(apks), "APKS was not cleaned"
+          assert not os.path.exists(apkm), "APKM was not cleaned"
           assert os.path.exists(keep), "non-APK file was incorrectly deleted"
           assert os.path.exists(outside), "symlink target APK was incorrectly deleted"
           print("configured APK cleanup boundary tests passed")
