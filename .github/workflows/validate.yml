@@ -167,7 +167,7 @@ jobs:
           PY
           # Verify packages.list UID/dataDir are used to derive all three user-10 cache roots.
           sudo mkdir -p /data/system "$user10/cache" /data/user_de/10/com.autopurge.test/cache "$shared10/cache"
-          printf 'com.autopurge.test 1010001 0 %s default 3003\\n' "$user10" | sudo tee /data/system/packages.list >/dev/null
+          echo "com.autopurge.test 1010001 0 $user10 default 3003" | sudo tee /data/system/packages.list >/dev/null
           printf 'ce' | sudo tee "$user10/cache/ce.tmp" >/dev/null
           printf 'de' | sudo tee /data/user_de/10/com.autopurge.test/cache/de.tmp >/dev/null
           printf 'external' | sudo tee "$shared10/cache/external.tmp" >/dev/null
