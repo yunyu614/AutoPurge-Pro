@@ -45,6 +45,28 @@ static App g_apps[MAX_APPS];
 static int g_app_count = 0;
 static long g_err_count = 0;
 
+/* 所有目录递归统计共用预算，防止单个应用/残留目录无限拖住扫描任务。 */
+#define TREE_ENTRY_BUDGET 150000
+#define TREE_TIME_BUDGET_SECONDS 12
+static long g_tree_entries = 0;
+static int g_tree_truncated = 0;
+static time_t g_tree_started = 0;
+
+static void tree_budget_reset(void) {
+    g_tree_entries = 0;
+    g_tree_truncated = 0;
+    g_tree_started = time(NULL);
+}
+
+static int tree_budget_exhausted(void) {
+    if (g_tree_entries >= TREE_ENTRY_BUDGET ||
+        (g_tree_started && time(NULL) - g_tree_started >= TREE_TIME_BUDGET_SECONDS)) {
+        g_tree_truncated = 1;
+        return 1;
+    }
+    return 0;
+}
+
 /* ---------- 工具 ---------- */
 
 static void json_str(const char *s) {
@@ -77,7 +99,8 @@ static int is_symlink(const char *p) {
  * 返回字节数；errno 路径计数进 g_err_count。
  */
 static uint64_t dir_size(const char *path, int depth) {
-    if (depth > 24) return 0;
+    if (depth > 24) { g_tree_truncated = 1; return 0; }
+    if (tree_budget_exhausted()) return 0;
     DIR *d = opendir(path);
     if (!d) { g_err_count++; return 0; }
     uint64_t total = 0;
@@ -85,8 +108,10 @@ static uint64_t dir_size(const char *path, int depth) {
     char child[PATH_LEN * 2];
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (tree_budget_exhausted()) break;
+        g_tree_entries++;
         int n = snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
-        if (n <= 0 || (size_t)n >= sizeof(child)) continue;
+        if (n <= 0 || (size_t)n >= sizeof(child)) { g_err_count++; continue; }
         struct stat st;
         if (lstat(child, &st) != 0) { g_err_count++; continue; }
         if (S_ISLNK(st.st_mode)) continue;
@@ -233,6 +258,8 @@ static int cmp_cache(const void *a, const void *b) {
 }
 
 static int cmd_cache(long min_bytes, int skip_running, int limit, int offset) {
+    tree_budget_reset();
+    g_err_count = 0;
     if (load_packages() < 0) return 2;
     CacheEntry *entries = calloc(MAX_APPS, sizeof(CacheEntry));
     if (!entries) { fprintf(stderr, "ERR oom\n"); return 2; }
@@ -296,6 +323,8 @@ static int cmd_cache(long min_bytes, int skip_running, int limit, int offset) {
 }
 
 static int cmd_dir(const char *path) {
+    tree_budget_reset();
+    g_err_count = 0;
     if (!is_dir(path)) {
         fprintf(stderr, "ERR not a directory: %s\n", path);
         return 3;
@@ -314,6 +343,8 @@ static int cmd_dir(const char *path) {
  * 所以 risk 标 L3，cleanup_allowed=false，必须人工确认。
  */
 static int cmd_corpse(void) {
+    tree_budget_reset();
+    g_err_count = 0;
     if (load_packages() < 0) return 2;
     const char *roots[2] = {"/sdcard/Android/data", "/sdcard/Android/obb"};
     printf("{\"ok\":true,\"candidates\":[");
@@ -323,6 +354,8 @@ static int cmd_corpse(void) {
         if (!d) continue;
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
+            if (tree_budget_exhausted()) break;
+            g_tree_entries++;
             if (e->d_name[0] == '.') continue;
             if (find_app(e->d_name)) continue;   /* 应用还在，跳过 */
             char full[PATH_LEN];
@@ -1239,6 +1272,8 @@ static int cmp_appsize(const void *a, const void *b) {
 }
 
 static int cmd_appsize(int limit) {
+    tree_budget_reset();
+    g_err_count = 0;
     if (load_packages() < 0) return 2;
     AppSize *arr = calloc(MAX_APPS, sizeof(AppSize));
     if (!arr) return 2;
