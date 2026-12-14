@@ -345,7 +345,7 @@ function isSelectableStorageFile(path) {
   const p = String(path || "");
   const inShared = p.startsWith("/sdcard/") || p.startsWith("/storage/emulated/0/") || p.startsWith("/data/media/0/");
   if (!inShared || p.includes("/../") || p.includes("/..")) return false;
-  return !["/DCIM", "/Pictures", "/Movies", "/Documents", "/Android/data", "/Android/obb", "/Android/media", "/Android/Clear"]
+  return !["/DCIM", "/Pictures", "/Movies", "/Documents", "/Android"]
     .some((segment) => p.includes(segment));
 }
 
