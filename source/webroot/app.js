@@ -64,6 +64,7 @@ const STATE = {
   appTotal: 0,
   system: [],
   corpse: [],
+  corpseTruncated: false,
   corpsePicked: new Set(),
   selected: new Set(),
   apkItems: [],
@@ -276,6 +277,7 @@ async function runScan() {
     hint.textContent = "检查卸载残留…";
     const corpse = await scanCmd("corpse");
     STATE.corpse = (corpse && corpse.candidates) || [];
+    STATE.corpseTruncated = corpse && corpse.truncated === true;
     // 默认一个都不勾：残留里可能有游戏预下载，删了要重下几十 GB
     STATE.corpsePicked = new Set();
     renderCorpseList();
@@ -498,7 +500,9 @@ function renderSystemList() {
 /* ---------- 卸载残留（可勾选清理） ---------- */
 function renderCorpseList() {
   const box = document.getElementById("corpseList");
-  document.getElementById("corpseCount").textContent = STATE.corpse.length;
+  document.getElementById("corpseCount").textContent = STATE.corpseTruncated
+    ? `部分扫描 · ${STATE.corpse.length}`
+    : STATE.corpse.length;
   const total = STATE.corpse.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("sumCorpse").textContent = fmt(total);
   document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0;
@@ -548,6 +552,7 @@ async function cleanCorpse() {
         toast(`清理完成：${res.deleted || 0} 项，释放 ${fmt(res.freed_size || 0)}`);
         const c = await scanCmd("corpse");
         STATE.corpse = (c && c.candidates) || [];
+        STATE.corpseTruncated = c && c.truncated === true;
         STATE.corpsePicked = new Set();
         renderCorpseList();
       } else toast("清理仍在后台执行，列表暂未刷新");
