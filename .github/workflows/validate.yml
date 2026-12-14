@@ -149,6 +149,21 @@ jobs:
           assert not os.path.lexists(sys.argv[4]), "symlink itself was not removed"
           print("native cleanup safety tests passed")
           PY
+          # Secondary Android users must receive the same exact-cache boundary.
+          user10=/data/user/10/com.autopurge.test
+          shared10=/storage/emulated/10/Android/data/com.autopurge.test
+          sudo mkdir -p "$user10/cache" "$user10/files" "$shared10/cache"
+          printf 'user10-cache' | sudo tee "$user10/cache/item.tmp" >/dev/null
+          printf 'user10-private' | sudo tee "$user10/files/keep.db" >/dev/null
+          printf 'shared-cache' | sudo tee "$shared10/cache/item.tmp" >/dev/null
+          printf '%s\\n' "$user10/cache" "$shared10/cache" | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-user10.json
+          python3 - /tmp/autopurge-user10.json "$user10/files/keep.db" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["deleted"] == 2 and result["rejected"] == 0, result
+          assert os.path.exists(sys.argv[2]), "secondary-user private files were deleted"
+          print("multi-user cache boundary tests passed")
+          PY
 
       - name: Check WebUI JavaScript syntax
         run: node --check source/webroot/app.js
