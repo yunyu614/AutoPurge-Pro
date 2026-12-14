@@ -235,8 +235,8 @@
       <div id="fileTopList" class="app-list"><div class="empty">尚未扫描</div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>安装包扫描</h3><button class="btn tiny" id="btnScanApks" onclick="scanApks()">扫描 APK</button></div>
-      <div class="note">识别 APK / XAPK / APKS / APKM，并检查 ZIP 文件头。当前不解析应用包名、版本和签名证书，也不提供删除操作，避免误删备份或安装包。</div>
+      <div class="panel-head"><h3>本地安装包识别</h3><button class="btn tiny" id="btnScanApks" onclick="scanApks()">扫描本地安装包</button></div>
+      <div class="note">只读识别手机存储中已有的 APK / XAPK / APKS / APKM 文件，并检查 ZIP 文件头。这里扫描的是用户文件，不是 AutoPurge Pro 本身；模块仍通过 ZIP 安装。本功能不安装、不删除文件，也不解析包名、版本和签名证书。</div>
       <div id="apkScanHint" class="scan-hint">尚未扫描</div>
       <div id="apkList" class="app-list"><div class="empty">尚未扫描安装包</div></div>
     </div>
