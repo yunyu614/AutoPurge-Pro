@@ -56,6 +56,8 @@ Root 清理操作不可撤销。执行前请检查路径和文件名，并备份
 - `source/install.sh`、`service.sh`、`uninstall.sh`：安装、启动和卸载入口。
 - `.github/workflows/`：静态检查、ARM64 构建与 KernelSU Release 发布。
 
+详细目录职责、旧组件兼容边界和渐进式迁移规则见 [仓库结构与分层治理](docs/REPOSITORY_STRUCTURE.md)。旧版原生组件仍承担部分兼容清理任务，在替代实现和真机回归完成前不会直接删除。
+
 CI 从 C 源码使用 Android NDK 重建 ARM64 扫描器，再将 `source/` 内容打包为模块 ZIP。仓库根目录不存放旧版安装包；正式下载请使用 GitHub Releases。
 
 ## 环境与兼容性
