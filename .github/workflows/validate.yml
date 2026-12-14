@@ -302,16 +302,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          root="/data/media/0/AutoPurge-CI-$RANDOM-$"
+          root="/data/media/0/AutoPurge-CI-$RANDOM-$$"
+          protected_file="/data/media/0/Documents/keep-$RANDOM-$$.txt"
           outside="$(mktemp -d)"
-          trap 'sudo rm -rf "$root" "$outside"' EXIT
+          trap 'sudo rm -rf "$root" "$outside"; sudo rm -f "$protected_file"' EXIT
           sudo mkdir -p "$root" /data/media/0/Documents
           printf 'delete-me' | sudo tee "$root/remove.bin" >/dev/null
-          printf 'keep-me' | sudo tee "/data/media/0/Documents/keep-$RANDOM.txt" >/dev/null
-          protected="/data/media/0/Documents/keep-*.txt"
+          printf 'keep-me' | sudo tee "$protected_file" >/dev/null
           printf 'outside-secret' > "$outside/secret.txt"
           sudo ln -s "$outside" "$root/linked"
-          { printf '%s\n' "$root/remove.bin"; printf '%s\n' "/data/media/0/Documents/keep-$(basename "$protected")"; printf '%s\n' "$root/linked/secret.txt"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
+          { printf '%s\n' "$root/remove.bin"; printf '%s\n' "$protected_file"; printf '%s\n' "$root/linked/secret.txt"; } | sudo /tmp/autopurge_scan_check clean --apply --whitelist /dev/null > /tmp/autopurge-shared-file-delete.json
           python3 - /tmp/autopurge-shared-file-delete.json "$root/remove.bin" "$outside/secret.txt" <<'PY'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
