@@ -1033,20 +1033,40 @@ static int type_index(const char *ext) {
     return 6;
 }
 
+/* 共享存储可能包含数十万条目；设置硬上限，避免 WebView / root 桥接无限等待。 */
+#define STORAGE_ENTRY_BUDGET 250000
+#define STORAGE_TIME_BUDGET_SECONDS 15
 static uint64_t g_walk_bytes = 0;
 static long g_walk_files = 0;
+static long g_walk_entries = 0;
+static long g_walk_errors = 0;
+static int g_walk_truncated = 0;
+static time_t g_walk_started = 0;
+
+static int storage_budget_exhausted(void) {
+    if (g_walk_entries >= STORAGE_ENTRY_BUDGET ||
+        (g_walk_started && time(NULL) - g_walk_started >= STORAGE_TIME_BUDGET_SECONDS)) {
+        g_walk_truncated = 1;
+        return 1;
+    }
+    return 0;
+}
 
 static void walk_storage(const char *path, int depth) {
-    if (depth > 20) return;
+    if (depth > 20) { g_walk_truncated = 1; return; }
+    if (storage_budget_exhausted()) return;
     DIR *d = opendir(path);
-    if (!d) return;
+    if (!d) { g_walk_errors++; return; }
     struct dirent *e;
     char child[PATH_LEN * 2];
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        snprintf(child, sizeof(child), "%s/%.200s", path, e->d_name);
+        if (storage_budget_exhausted()) break;
+        g_walk_entries++;
+        int n = snprintf(child, sizeof(child), "%s/%.200s", path, e->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(child)) { g_walk_errors++; continue; }
         struct stat st;
-        if (lstat(child, &st) != 0) continue;
+        if (lstat(child, &st) != 0) { g_walk_errors++; continue; }
         if (S_ISLNK(st.st_mode)) continue;
         if (S_ISDIR(st.st_mode)) {
             /* 跳过应用缓存目录，那是 AppCleaner 的活，避免同一批字节被统计两次 */
@@ -1073,7 +1093,9 @@ static int cmp_big(const void *a, const void *b) {
 }
 
 static int cmd_storage(const char *root) {
-    g_walk_bytes = 0; g_walk_files = 0; g_top_count = 0;
+    g_walk_bytes = 0; g_walk_files = 0; g_walk_entries = 0;
+    g_walk_errors = 0; g_walk_truncated = 0; g_walk_started = time(NULL);
+    g_top_count = 0;
     memset(g_type_bytes, 0, sizeof(g_type_bytes));
     memset(g_type_count, 0, sizeof(g_type_count));
     walk_storage(root, 0);
@@ -1081,8 +1103,9 @@ static int cmd_storage(const char *root) {
 
     printf("{\"ok\":true,\"root\":");
     json_str(root);
-    printf(",\"total_bytes\":%llu,\"files\":%ld,\"top_files\":[",
-           (unsigned long long)g_walk_bytes, g_walk_files);
+    printf(",\"total_bytes\":%llu,\"files\":%ld,\"scanned_entries\":%ld,\"truncated\":%s,\"errors\":%ld,\"top_files\":[",
+           (unsigned long long)g_walk_bytes, g_walk_files, g_walk_entries,
+           g_walk_truncated ? "true" : "false", g_walk_errors);
     for (int i = 0; i < g_top_count; i++) {
         if (i) putchar(',');
         printf("{\"path\":");
