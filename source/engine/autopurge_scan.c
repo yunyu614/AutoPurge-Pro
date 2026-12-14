@@ -1336,15 +1336,17 @@ static int dup_files_equal(const char *a, const char *b) {
 }
 
 static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap) {
-    if (!root || root[0] != '/' || strstr(root, "/../") || strstr(root, "/..")) return -1;
-    struct stat link_st;
-    if (lstat(root, &link_st) != 0) return -1;
-    /* Android 的 /sdcard 是系统标准别名；其他软链接扫描根仍拒绝。 */
-    if (S_ISLNK(link_st.st_mode) && strcmp(root, "/sdcard") != 0) return -1;
-    if (!S_ISLNK(link_st.st_mode) && !S_ISDIR(link_st.st_mode)) return -1;
-    if (!realpath(root, resolved) || strlen(resolved) >= cap) return -1;
+    if (!root || (strcmp(root, "/sdcard") != 0 &&
+        strcmp(root, "/storage/emulated/0") != 0 &&
+        strcmp(root, "/data/media/0") != 0)) return -1;
+    /* /sdcard 与 /storage/emulated/0 在部分 ROM 上经过 FUSE；
+       Root 扫描直接访问底层共享存储目录，避免 FUSE 返回 EACCES。 */
+    const char *physical = "/data/media/0";
     struct stat st;
-    return stat(resolved, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
+    if (stat(physical, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+    if (strlen(physical) + 1 > cap) return -1;
+    snprintf(resolved, cap, "%s", physical);
+    return 0;
 }
 
 static int cmd_duplicates(const char *root, uint64_t min_size) {
