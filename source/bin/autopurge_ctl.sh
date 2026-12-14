@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 核心控制与统计引擎 (v3.0)
+# AutoPurge Pro v5.0.1 核心控制与统计引擎
 # Author: liancan
 #
 # 设计要点：
