@@ -65,6 +65,7 @@ const STATE = {
   corpse: [],
   corpsePicked: new Set(),
   selected: new Set(),
+  apkItems: [],
   rules: { type: "blacklist", lines: [] },
   logCategory: "clean",
 };
@@ -297,6 +298,35 @@ async function scanCmd(arg) {
     throw new Error(`scan ${arg} errno=${r.errno} ${String(r.stdout || "").trim().slice(0, 80)}`);
   }
   return d;
+}
+
+/* ---------- 安装包发现（只读） ---------- */
+async function scanApks() {
+  const btn = document.getElementById("btnScanApks");
+  const box = document.getElementById("apkList");
+  const hint = document.getElementById("apkScanHint");
+  if (!Bridge.ready) { toast("未连接 Root"); return; }
+  btn.disabled = true;
+  hint.textContent = "正在扫描共享存储中的安装包…";
+  box.innerHTML = '<div class="empty">扫描中…</div>';
+  try {
+    const d = await scanCmd("apk /sdcard 500");
+    STATE.apkItems = d.items || [];
+    const valid = STATE.apkItems.filter((x) => x.zip_header_valid === true).length;
+    hint.textContent = "发现 " + Number(d.total || 0) + " 个文件；ZIP 文件头正常 " +
+      valid + " 个" + (d.truncated ? "；列表已截断至 500 项" : "");
+    box.innerHTML = STATE.apkItems.map((x) =>
+      '<div class="row-item"><div class="row-text"><h4>' +
+      esc(x.name || String(x.path).split("/").pop()) + '</h4><p>' + esc(x.path) +
+      '</p><p>' + (x.zip_header_valid ? "ZIP 文件头正常（非签名验证）" :
+      "ZIP 文件头异常或无法读取") + '</p></div><strong>' + fmt(x.size || 0) +
+      '</strong></div>').join("") || '<div class="empty">未发现 APK / XAPK / APKS / APKM</div>';
+  } catch (e) {
+    hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
+    box.innerHTML = '<div class="empty">暂时无法读取安装包列表</div>';
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /* ---------- 文件空间分析（只读） ---------- */
