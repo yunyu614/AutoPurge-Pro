@@ -62,6 +62,7 @@ const STATE = {
   cacheShown: 0,
   cacheHasMore: false,
   cacheTruncated: false,
+  cacheErrors: 0,
   appTotal: 0,
   system: [],
   corpse: [],
@@ -359,6 +360,8 @@ async function scanFiles() {
   btn.disabled = true;
   STATE.fileScanIncomplete = true; // 扫描期间及失败时均禁止沿用旧结果删除
   STATE.filePicked = new Set();
+  STATE.fileTopItems = [];
+  document.getElementById("fileTopList").textContent = "扫描中…";
   const deleteBtn = document.getElementById("btnDeleteFiles");
   if (deleteBtn) deleteBtn.disabled = true;
   hint.textContent = "正在分析共享存储…";
@@ -406,7 +409,7 @@ async function scanFiles() {
 /* 共享存储大文件：只允许明确勾选未受保护目录中的普通文件。 */
 function toggleFilePick(index, on) {
   const item = (STATE.fileTopItems || [])[index];
-  if (!item || !isSelectableStorageFile(item.path)) return;
+  if (STATE.fileScanIncomplete || !item || !isSelectableStorageFile(item.path)) return;
   if (on) STATE.filePicked.add(item.path); else STATE.filePicked.delete(item.path);
   const btn = document.getElementById("btnDeleteFiles");
   if (btn) btn.disabled = STATE.filePicked.size === 0;
@@ -476,10 +479,12 @@ async function resetCacheList() {
   STATE.selected = new Set();
   STATE.cacheShown = 0;
   STATE.cacheTruncated = false;
+  STATE.cacheErrors = 0;
   /* Native discovery is expensive; fetch once and paginate locally to avoid rescanning
      every app cache directory on each tap of "load more". */
   const d = await scanCmd("cache 0 0 0", 120000);
   STATE.cacheTruncated = d.truncated === true;
+  STATE.cacheErrors = Number(d.errors || 0);
   STATE.cacheTotal = Number(d.total_size || 0);
   STATE.cacheMatched = Number(d.matched || 0);
   STATE.appTotal = Number(d.scanned_apps || 0);
@@ -524,8 +529,8 @@ function renderCacheList() {
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
   const list = STATE.cache.filter((x) => !f || x.package.toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f));
 
-  document.getElementById("cacheCount").textContent = STATE.cacheTruncated
-    ? `部分扫描 · ${STATE.cacheShown} 项`
+  document.getElementById("cacheCount").textContent = (STATE.cacheTruncated || STATE.cacheErrors > 0)
+    ? `部分扫描 · ${STATE.cacheShown} 项${STATE.cacheErrors ? ` · 异常 ${STATE.cacheErrors}` : ""}`
     : (Number.isFinite(STATE.cacheMatched) && STATE.cacheMatched ? `${STATE.cacheShown} / ${STATE.cacheMatched}` : String(STATE.cacheShown));
   document.getElementById("sumCache").textContent = fmt(STATE.cacheTotal);
   document.getElementById("moreRow").hidden = !STATE.cacheHasMore;
@@ -780,8 +785,8 @@ async function cleanSelected() {
   try { full = await scanCmd("cache 0 0 0"); }
   catch (e) { toast(`获取清单失败：${String(e.message || e).slice(0, 50)}`); return; }
 
-  if (full.truncated === true) {
-    toast("缓存扫描未完成，已阻止清理；请缩小扫描范围后重试");
+  if (full.truncated === true || Number(full.errors || 0) > 0) {
+    toast(`缓存扫描未完整（截断：${full.truncated === true ? "是" : "否"}，读取异常：${Number(full.errors || 0)}），已阻止清理；请检查权限后重试`);
     return;
   }
   const picked = (full.items || []).filter((x) => STATE.selected.has(x.package));
