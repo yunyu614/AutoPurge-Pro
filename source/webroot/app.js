@@ -361,9 +361,9 @@ async function scanFiles() {
       fmt(x.bytes || 0) + '</strong></div>').join("") || '<div class="empty">没有可统计的文件</div>';
     document.getElementById("fileTopList").innerHTML = top.map((x, i) => {
       const path = String(x.path || "");
-      const selectable = /^\\/sdcard\\/Download\\/.+/.test(path) ||
-        /^\\/storage\\/emulated\\/0\\/Download\\/.+/.test(path) ||
-        /^\\/data\\/media\\/0\\/Download\\/.+/.test(path);
+      const selectable = /^\/sdcard\/Download\/.+/.test(path) ||
+        /^\/storage\/emulated\/0\/Download\/.+/.test(path) ||
+        /^\/data\/media\/0\/Download\/.+/.test(path);
       return '<div class="row-item file-pick-row">' +
         (selectable ? '<label class="app-check"><input type="checkbox" onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
           '<span class="file-lock" title="仅允许从 Download 目录手动删除">🔒</span>') +
@@ -389,9 +389,9 @@ async function scanFiles() {
 function toggleFilePick(index, on) {
   const items = STATE.fileTopItems || [];
   const item = items[index];
-  if (!item || !/^\\/sdcard\\/Download\\/.+/.test(String(item.path || "")) &&
-      !/^\\/storage\\/emulated\\/0\\/Download\\/.+/.test(String(item.path || "")) &&
-      !/^\\/data\\/media\\/0\\/Download\\/.+/.test(String(item.path || ""))) return;
+  if (!item || !/^\/sdcard\/Download\/.+/.test(String(item.path || "")) &&
+      !/^\/storage\/emulated\/0\/Download\/.+/.test(String(item.path || "")) &&
+      !/^\/data\/media\/0\/Download\/.+/.test(String(item.path || ""))) return;
   if (on) STATE.filePicked.add(item.path); else STATE.filePicked.delete(item.path);
   const btn = document.getElementById("btnDeleteFiles");
   if (btn) btn.disabled = STATE.filePicked.size === 0;
@@ -588,7 +588,7 @@ function renderCorpseList() {
   document.getElementById("btnCleanCorpse").disabled = STATE.corpsePicked.size === 0;
   if (!STATE.corpse.length) { box.innerHTML = '<div class="empty">没有发现卸载残留</div>'; return; }
   box.innerHTML = STATE.corpse.map((it) => {
-    const eligible = it.cleanup_allowed === true;
+    const eligible = it.cleanup_allowed === true || it.manual_confirm_only === true;
     const on = STATE.corpsePicked.has(it.path);
     const pkg = String(it.path).split("/").pop();
     const ic = iconOf(pkg);
