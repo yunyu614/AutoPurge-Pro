@@ -194,6 +194,46 @@ log_event() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" >> "$1"
 }
 
+mt_rule_is_protected() {
+    # MT 名单由历史 MTClear 二进制按 glob 直接删除，不读取白名单；执行前拦截会命中
+    # 共享存储根目录、系统媒体 .transforms 目录或过宽隐藏通配符的旧规则。
+    case "$1" in
+        ""|\#*) return 1 ;;
+        /data/media/0|/data/media/0/|/data/media/0/\*|/data/media/0/\.\*|/data/media/0/\.transforms*|/data/media/0/Download/\.\*|/data/media/0/Pictures/\.\*)
+            return 0 ;;
+    esac
+    return 1
+}
+
+sanitize_mt_list() {
+    # 移除旧版本遗留或手动加入的高风险 MT 规则；改动时保留其余规则和原文件换行。
+    local tmp line trimmed removed=0
+    [ -f "$MTLIST" ] || return 0
+    tmp="$MTLIST.sanitize.$$"
+    : > "$tmp" || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        trimmed=$(printf '%s' "$line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        if mt_rule_is_protected "$trimmed"; then
+            removed=1
+            if [ -f "$CLEAR_LOG" ]; then
+                log_event "$CLEAR_LOG" "[MT清理] 已忽略并移除受保护规则: $trimmed"
+            fi
+            continue
+        fi
+        printf '%s\n' "$line" >> "$tmp"
+    done < "$MTLIST"
+    if [ "$removed" -eq 1 ]; then
+        chmod 644 "$tmp" 2>/dev/null
+        if mv -f "$tmp" "$MTLIST"; then
+            return 0
+        fi
+        rm -f "$tmp"
+        return 1
+    fi
+    rm -f "$tmp"
+    return 0
+}
+
 process_starttime() {
     # /proc/<pid>/stat 第 22 字段；comm 可能含空格和右括号，先剥离。
     sed 's/^.*) //' "/proc/${1:-$$}/stat" 2>/dev/null | awk '{print $20}'
@@ -356,6 +396,7 @@ EOF_PATHS
     fi
 
     ensure_timing_conf
+    sanitize_mt_list
 
     if [ ! -f "$STATS_JSON" ]; then
         init_tmp="$STATS_JSON.init.$$"
@@ -518,6 +559,9 @@ release_clean_lock() {
 
 do_cleanup() {
     local mode="${1:-all}"
+
+    # 直接执行 clean（如开机/定时入口）时也确保旧 MT 规则先被过滤。
+    sanitize_mt_list
 
     if [ "$mode" = "auto" ]; then
         local master
@@ -1316,6 +1360,10 @@ case "$1" in
     clean_scan)
         init_env
         clean_scan "$@"
+        ;;
+    sanitize_rules)
+        init_env
+        echo '{"status":"ok"}'
         ;;
     __cleanup_worker)
         cleanup_worker "$@"

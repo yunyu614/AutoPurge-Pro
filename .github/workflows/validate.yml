@@ -136,6 +136,57 @@ jobs:
           test ! -e "$lock"
           echo "cleanup mutual exclusion, PID identity and signal release passed"
 
+      - name: Test MT rule migration and protected paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/module/bin" "$tmp/config/名单配置" "$tmp/config/自定义定时设置"
+          printf 'master_switch=true\nblacklist_cleaning=false\nmt_cleaning=true\napk_cleaning=false\nmodule_residue_cleaning=false\n' > "$tmp/config/配置.conf"
+          printf 'storage_root=%s\ndownload=%s\n' "$tmp/storage" "$tmp/storage/Download" > "$tmp/config/FilePaths.conf"
+          printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/TimingClear"
+          cat > "$tmp/module/bin/MTClear" <<'SH'
+          #!/bin/sh
+          cat "$AUTOPURGE_CONFIG_DIR/名单配置/MT.conf" > "$MT_TEST_OUT"
+          printf ' 已清理: %s\n' "/data/media/0/com.safe"
+          SH
+          chmod +x "$tmp/module/bin/TimingClear" "$tmp/module/bin/MTClear"
+          cat > "$tmp/config/名单配置/MT.conf" <<'EOF'
+          /data/media/0/.*
+          /data/media/0/.transforms
+          /data/media/0/.transforms/synthetic/
+          /data/media/0/Download/.*
+          /data/media/0/Pictures/.*
+          /data/media/0/com.safe/
+          /data/media/0/MT2/.recycle/
+          EOF
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh sanitize_rules > "$tmp/sanitize-result.json"
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" MT_TEST_OUT="$tmp/mt-seen.conf" \
+            sh source/bin/autopurge_ctl.sh clean auto > "$tmp/clean-result.txt"
+          python3 - "$tmp/mt-seen.conf" "$tmp/config/名单配置/MT.conf" "$tmp/sanitize-result.json" <<'PY'
+          import sys
+          seen = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          assert sys.argv[3].strip() == '{"status":"ok"}', sys.argv[3]
+          assert "/data/media/0/com.safe/" in seen, seen
+          assert "/data/media/0/MT2/.recycle/" in seen, seen
+          for bad in ("/data/media/0/.*", "/data/media/0/.transforms", "/data/media/0/.transforms/synthetic/", "/data/media/0/Download/.*", "/data/media/0/Pictures/.*"):
+              assert bad not in seen, (bad, seen)
+          persisted = open(sys.argv[2], encoding="utf-8").read().splitlines()
+          assert persisted == seen, (persisted, seen)
+          print("MT rule migration and protected path filtering passed")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          mt = Path("source/Configuration_File/名单配置/MT.conf").read_text(encoding="utf-8").splitlines()
+          forbidden = {"/data/media/0/.*", "/data/media/0/.transforms", "/data/media/0/Download/.*", "/data/media/0/Pictures/.*"}
+          assert not forbidden.intersection(line.strip() for line in mt), mt
+          install = Path("source/install.sh").read_text(encoding="utf-8")
+          assert "sanitize_rules" in install
+          print("default MT template and install-time migration passed")
+          PY
+
       - name: Validate KernelSU Modules package and metadata
         uses: KernelSU-Modules/tools/actions/module-release@e72995777c079c0bb32c49cd6fccd2773ebb0987
         with:

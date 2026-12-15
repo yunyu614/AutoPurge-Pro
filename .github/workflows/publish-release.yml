@@ -55,9 +55,12 @@ jobs:
           module_id="$(sed -n 's/^id=//p' /tmp/module.prop | tail -n 1)"
           version="$(sed -n 's/^version=//p' /tmp/module.prop | tail -n 1)"
           version_code="$(sed -n 's/^versionCode=//p' /tmp/module.prop | tail -n 1)"
+          expected_version="$(sed -n 's/^version=//p' source/module.prop | tail -n 1)"
+          expected_version_code="$(sed -n 's/^versionCode=//p' source/module.prop | tail -n 1)"
           test "$module_id" = "Clear_Rubbish"
+          test "$version" = "$expected_version"
           test "$version" = "$GITHUB_REF_NAME"
-          test "$version_code" = "5001"
+          test "$version_code" = "$expected_version_code"
           echo "zip=$package" >> "$GITHUB_OUTPUT"
           echo "Validated $module_id $version ($version_code)"
 

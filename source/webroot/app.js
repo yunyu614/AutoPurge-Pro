@@ -1059,10 +1059,10 @@ async function loadRuleFile() {
   STATE.rules.lines = lines;
   document.getElementById("ruleState").textContent = `${lines.length} 条`;
   document.getElementById("ruleHint").textContent = STATE.rules.type === "whitelist"
-    ? "白名单里的路径永远不会被清理，优先级最高。"
+    ? "白名单对新清理引擎生效；旧版黑名单与 MT 名单组件不读取白名单，请谨慎填写。"
     : STATE.rules.type === "mtlist"
-      ? "MT 名单用于清理 MT 管理器的回收站与临时文件。"
-      : "黑名单里的路径会被自动清理，命中即删。";
+      ? "MT 名单用于清理 MT 管理器的回收站与临时文件；共享存储根目录、.transforms 及过宽隐藏通配符规则会被拦截。"
+      : "黑名单路径由旧版组件清理，不读取白名单，命中即删。";
   renderRuleList();
 }
 
@@ -1088,9 +1088,22 @@ function addRuleItem() {
   if (!v) { toast("请输入路径"); return; }
   if (!v.startsWith("/")) { toast("需要绝对路径"); return; }
   if (/\.\.|[\n\r"'`$|;&<>]/.test(v)) { toast("路径含不支持的字符"); return; }
+  if (STATE.rules.type === "mtlist" && isProtectedMtRule(v)) {
+    toast("该规则会清理受保护的共享存储/系统目录，已拒绝");
+    return;
+  }
   STATE.rules.lines.push(v);
   inp.value = "";
   renderRuleList();
+}
+
+function isProtectedMtRule(rule) {
+  const v = String(rule || "").trim();
+  if (!v) return false;
+  if (v === "/data/media/0" || v === "/data/media/0/" ||
+      v === "/data/media/0/*" || v === "/data/media/0/.*" ||
+      v === "/data/media/0/Download/.*" || v === "/data/media/0/Pictures/.*") return true;
+  return /^\/data\/media\/0\/\.transforms/.test(v);
 }
 
 function deleteRuleItem(i) {
@@ -1099,6 +1112,10 @@ function deleteRuleItem(i) {
 }
 
 async function saveRuleFile() {
+  if (STATE.rules.type === "mtlist" && STATE.rules.lines.some(isProtectedMtRule)) {
+    toast("MT 名单包含受保护规则，请先移除再保存");
+    return;
+  }
   const path = FILES[STATE.rules.type];
   const content = STATE.rules.lines.join("\n") + "\n";
   const b64 = btoa(unescape(encodeURIComponent(content)));

@@ -1,8 +1,27 @@
 # AutoPurge Pro 更新记录
 
-当前发布基线：**v5.0.1-dev · VersionCode 5001 · 模块 ID `Clear_Rubbish`**。
+当前发布基线：**v5.0.2 · VersionCode 5002 · 模块 ID `Clear_Rubbish`**。
 
 本文件同时作为 KernelSU Release 的更新说明来源。实际安装版本以 ZIP 根目录中的 `module.prop` 为准。
+
+## v5.0.2
+
+### 修复与安全加固
+
+- MT 清理规则不再包含共享存储根级通配符 `/data/media/0/.*`，避免删除 Android 11+ MediaProvider 依赖的 `.transforms` 目录，修复 Photo Picker 等媒体功能报 `ENOENT` 的问题。
+- 默认 MT 规则同步移除 `/data/media/0/Download/.*` 与 `/data/media/0/Pictures/.*` 等过宽隐藏通配符，避免误删媒体回收站文件（`.trashed-*`）等隐藏数据。
+- 安装/升级时执行规则迁移：旧 `MT.conf` 中命中共享存储根目录、`.transforms` 或上述过宽通配符的规则会被忽略并移除，其余规则保持不变。
+- MT 清理执行前再次过滤高风险规则；WebUI 保存 MT 名单时拦截受保护路径，并明确提示旧版黑名单 / MT 名单组件不读取白名单。
+- 发布工作流不再硬编码 versionCode，改为与 `source/module.prop` 比对，避免后续发版遗漏。
+- 版本标识统一为正式版 **v5.0.2**，安装器、扫描引擎与 WebUI 版本显示保持一致。
+
+### 安装与升级
+
+从本次 GitHub Release 下载唯一模块 ZIP，在 KernelSU 管理器中选择本地安装。模块 ID 保持为 `Clear_Rubbish`。覆盖升级前建议备份配置、规则与历史记录。
+
+### 验证说明
+
+CI 静态检查、MT 规则迁移测试和 ARM64 构建通过不等于所有设备、ROM、SELinux 策略和 WebUI 桥接环境均已完成真机验证。首次安装或升级后请先检查配置和清理范围。
 
 ## v5.0.1-dev
 

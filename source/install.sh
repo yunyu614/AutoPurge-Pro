@@ -1,5 +1,5 @@
 ##########################################################################################
-# AutoPurge Pro v5.0.0-dev 安装脚本
+# AutoPurge Pro v5.0.2 安装脚本
 # Author: liancan
 ##########################################################################################
 SKIPMOUNT=false
@@ -88,7 +88,7 @@ ask_feature() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v5.0.0-dev"
+    ui_print "   AutoPurge Pro v5.0.2"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
     ui_print " - 新增: 独立扫描引擎，自动发现应用与缓存"
@@ -190,6 +190,10 @@ on_install() {
     [ -f "$TARGET_DIR/Counter" ] || printf "目录=0\n文件=0\n" > "$TARGET_DIR/Counter"
     [ -f "$TARGET_DIR/Clear.log" ] || : > "$TARGET_DIR/Clear.log"
     [ -f "$TARGET_DIR/History_Files.log" ] || : > "$TARGET_DIR/History_Files.log"
+
+    # 升级迁移：移除旧 MT.conf 中会误删 .transforms 及过宽隐藏通配符的高风险规则。
+    AUTOPURGE_MODDIR="$MODPATH" AUTOPURGE_CONFIG_DIR="$TARGET_DIR" \
+        sh "$MODPATH/bin/autopurge_ctl.sh" sanitize_rules >/dev/null 2>&1 || true
 
     rm -rf "$MODPATH/Configuration_File"
     ui_print "- 正在配置执行权限..."

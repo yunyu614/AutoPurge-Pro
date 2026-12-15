@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" role="img" aria-labelledby="title desc">
-<title id="title">AutoPurge Pro — Smart Cleaning and System Management</title><desc id="desc">Dark blue and violet product banner for AutoPurge Pro version 5.0.1-dev.</desc>
+<title id="title">AutoPurge Pro — Smart Cleaning and System Management</title><desc id="desc">Dark blue and violet product banner for AutoPurge Pro version 5.0.2.</desc>
 <defs>
  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#080d1d"/><stop offset=".55" stop-color="#121b3a"/><stop offset="1" stop-color="#24154b"/></linearGradient>
  <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#60a5fa"/><stop offset=".55" stop-color="#8b5cf6"/><stop offset="1" stop-color="#d946ef"/></linearGradient>
@@ -18,7 +18,7 @@
 <text x="200" y="164" fill="#c7d2fe" font-family="Arial,'Microsoft YaHei',sans-serif" font-size="22" font-weight="600">Root 清理 · 存储分析 · 安全控制</text>
 <text x="200" y="213" fill="#aab7d8" font-family="Arial,'Microsoft YaHei',sans-serif" font-size="17">扫描与删除分离 · 精确路径校验 · WebUI 可视化管理</text>
 <g transform="translate(200 250)">
- <rect width="116" height="34" rx="17" fill="#312e81" stroke="#818cf8" stroke-opacity=".65"/><text x="58" y="22" fill="#e0e7ff" text-anchor="middle" font-family="Arial,sans-serif" font-size="13" font-weight="700">VERSION 5.0.1</text>
+ <rect width="116" height="34" rx="17" fill="#312e81" stroke="#818cf8" stroke-opacity=".65"/><text x="58" y="22" fill="#e0e7ff" text-anchor="middle" font-family="Arial,sans-serif" font-size="13" font-weight="700">VERSION 5.0.2</text>
  <rect x="128" width="108" height="34" rx="17" fill="#123b36" stroke="#34d399" stroke-opacity=".6"/><text x="182" y="22" fill="#a7f3d0" text-anchor="middle" font-family="Arial,sans-serif" font-size="13" font-weight="700">ANDROID ROOT</text>
  <rect x="248" width="92" height="34" rx="17" fill="#24345c" stroke="#60a5fa" stroke-opacity=".6"/><text x="294" y="22" fill="#bfdbfe" text-anchor="middle" font-family="Arial,sans-serif" font-size="13" font-weight="700">WEBUI</text>
 </g>
