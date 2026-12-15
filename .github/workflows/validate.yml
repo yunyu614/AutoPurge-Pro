@@ -168,7 +168,7 @@ jobs:
           python3 - "$tmp/mt-seen.conf" "$tmp/config/名单配置/MT.conf" "$tmp/sanitize-result.json" <<'PY'
           import sys
           seen = open(sys.argv[1], encoding="utf-8").read().splitlines()
-          assert sys.argv[3].strip() == '{"status":"ok"}', sys.argv[3]
+          assert open(sys.argv[3], encoding="utf-8").read().strip() == '{"status":"ok"}', sys.argv[3]
           assert "/data/media/0/com.safe/" in seen, seen
           assert "/data/media/0/MT2/.recycle/" in seen, seen
           for bad in ("/data/media/0/.*", "/data/media/0/.transforms", "/data/media/0/.transforms/synthetic/", "/data/media/0/Download/.*", "/data/media/0/Pictures/.*"):
