@@ -6,6 +6,7 @@ summary: Android ARM64 Root 清理与存储管理模块，提供应用缓存、�
 description: MODULE_DESCRIPTION.md
 homepage: https://github.com/yunyu614/AutoPurge-Pro
 support: https://github.com/yunyu614/AutoPurge-Pro/issues
+license: PolyForm-Noncommercial-1.0.0
 tags:
   - android
   - root

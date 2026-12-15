@@ -1,8 +1,25 @@
 # AutoPurge Pro 更新记录
 
-当前发布基线：**v5.0.2 · VersionCode 5002 · 模块 ID `Clear_Rubbish`**。
+当前发布基线：**v5.0.3 · VersionCode 5003 · 模块 ID `Clear_Rubbish`**。
 
 本文件同时作为 KernelSU Release 的更新说明来源。实际安装版本以 ZIP 根目录中的 `module.prop` 为准。
+
+## v5.0.3
+
+### 许可与文档
+
+- 项目新增标准许可证 **PolyForm Noncommercial License 1.0.0**（SPDX：`PolyForm-Noncommercial-1.0.0`），允许个人、学习研究、非营利组织等非商业使用、修改与分发；商业使用或收费分发须事先取得作者书面许可。
+- 根目录与模块包内新增 `LICENSE` 文件，并同步更新版权说明、README 与模块详情页的许可与分发声明。
+- `module.yaml` 补充 `license` 字段，KernelSU Modules 页面将展示对应协议。
+- 版本标识同步为 `v5.0.3`（versionCode 5003），功能与 v5.0.2 一致。
+
+### 安装与升级
+
+从本次 GitHub Release 下载唯一模块 ZIP，在 KernelSU 管理器中选择本地安装。模块 ID 保持为 `Clear_Rubbish`。覆盖升级前建议备份配置、规则与历史记录。
+
+### 验证说明
+
+本版仅涉及许可证与文档更新，清理逻辑未改动；CI 静态检查、ARM64 构建与 KernelSU 模块校验通过。
 
 ## v5.0.2
 

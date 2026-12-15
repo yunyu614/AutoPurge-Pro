@@ -1,6 +1,6 @@
 # Source package notes
 
-Installable module baseline: **AutoPurge Pro v5.0.2 (versionCode 5002)**.
+Installable module baseline: **AutoPurge Pro v5.0.3 (versionCode 5003)**.
 
 - Module identity: `Clear_Rubbish`
 - Shell control, scheduled tasks and compatibility workers: `bin/`
@@ -15,3 +15,6 @@ The native scanner binary is rebuilt from `autopurge_scan.c` by CI with the pinn
 
 v5.0.2 adds MT rule migration/filtering so legacy `MT.conf` entries cannot delete
 `/data/media/0/.transforms` or broad hidden files under Downloads/Pictures.
+
+v5.0.3 adds the PolyForm Noncommercial License 1.0.0 (`LICENSE`) and updates the
+bundled copyright/license notice; cleanup behavior is unchanged.
