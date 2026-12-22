@@ -1,4 +1,4 @@
-/* AutoPurge Pro 3.0 — 界面控制器（alpha6）
+/* AutoPurge Pro 界面控制器
  * 数据全部来自后台 JSON；本地只做选择状态与渲染。
  */
 
@@ -710,7 +710,8 @@ function renderCorpseList() {
         : '<div class="empty">没有发现卸载残留</div>';
     return;
   }
-  box.innerHTML = STATE.corpse.map((it) => {
+  /* 行内事件只传序号：目录名来自共享存储，不能拼进脚本字符串。 */
+  box.innerHTML = STATE.corpse.map((it, index) => {
     const eligible = it.cleanup_allowed === true || it.manual_confirm_only === true;
     const on = STATE.corpsePicked.has(it.path);
     const pkg = String(it.path).split("/").pop();
@@ -718,7 +719,7 @@ function renderCorpseList() {
     const big = String(it.risk) === "L4";
     return `
       <div class="app-row ${on ? "picked" : ""} ${big ? "warn-row" : ""}" data-path="${esc(it.path)}">
-        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${eligible && !STATE.corpseTruncated && STATE.corpseErrors === 0 ? "" : "disabled"} onchange="toggleCorpse('${esc(it.path)}', this.checked)" /></label>
+        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${eligible && !STATE.corpseTruncated && STATE.corpseErrors === 0 ? "" : "disabled"} onchange="toggleCorpse(${index}, this.checked)" /></label>
         <div class="app-icon" style="--icon-bg:${big ? "var(--red)" : ic.color}">${esc(ic.ch)}</div>
         <div class="app-meta">
           <div class="app-name">${esc(appName(pkg))}${big ? ' <span class="tag l3">大目录</span>' : ""}</div>
@@ -729,9 +730,11 @@ function renderCorpseList() {
   }).join("");
 }
 
-function toggleCorpse(path, on) {
+function toggleCorpse(index, on) {
   if (STATE.corpseTruncated || STATE.corpseErrors > 0) return;
-  if (on && !STATE.corpse.some((x) => x.path === path && (x.cleanup_allowed === true || x.manual_confirm_only === true))) return;
+  const item = (STATE.corpse || [])[index];
+  if (!item || !(item.cleanup_allowed === true || item.manual_confirm_only === true)) return;
+  const path = item.path;
   if (on) STATE.corpsePicked.add(path); else STATE.corpsePicked.delete(path);
   const row = document.querySelector(`.app-row[data-path="${CSS.escape(path)}"]`);
   if (row) row.classList.toggle("picked", on);
@@ -832,11 +835,20 @@ async function runCleaner(paths) {
     const encoded = btoa(unescape(encodeURIComponent(String(p))));
     return "printf '%s' '" + encoded + "' | base64 -d; printf '\\n'";
   }).join("; ");
-  const out = "/data/local/tmp/ap_clean_" + Date.now() + ".json";
-  const cmd = "umask 077; rm -f '" + out + "'; { " + script + "; } | nohup " +
-    SHELL + " \"" + CTL_SCRIPT + "\" clean_scan apply > '" + out + "' 2>&1 &";
-  await execCmd(cmd, 8000);
+  const out = cleanerOutPath();
+  /* set -C 让结果文件以独占方式创建，再由后台任务继承已打开的描述符。 */
+  const cmd = "set -C; exec 3>'" + out + "' || exit 1; { " + script + "; } | nohup " +
+    SHELL + " \"" + CTL_SCRIPT + "\" clean_scan apply >&3 2>&1 & exec 3>&-";
+  const started = await execCmd(cmd, 8000);
+  if (started.errno !== 0) throw new Error("无法创建清理结果文件");
   return { background: true, out };
+}
+
+/* 结果文件名不可预测，并且由 root 独占创建后再把文件描述符交给后台任务。
+ * /data/local/tmp 对 shell 用户可写，这样 shell 用户就无法抢先用符号链接占用同名路径，
+ * 让 root 把输出写到别处。 */
+function cleanerOutPath() {
+  return "/data/local/tmp/ap_clean_" + Date.now() + "_" + Math.floor(Math.random() * 1e9) + ".json";
 }
 
 async function readCleanerResult(out) {
@@ -1061,8 +1073,8 @@ async function loadRuleFile() {
   document.getElementById("ruleHint").textContent = STATE.rules.type === "whitelist"
     ? "白名单对新清理引擎生效；旧版黑名单与 MT 名单组件不读取白名单，请谨慎填写。"
     : STATE.rules.type === "mtlist"
-      ? "MT 名单用于清理 MT 管理器的回收站与临时文件；共享存储根目录、.transforms 及过宽隐藏通配符规则会被拦截。"
-      : "黑名单路径由旧版组件清理，不读取白名单，命中即删。";
+      ? "MT 名单由旧版组件按通配符直接删除；共享存储根目录、.transforms、过宽通配符和用户数据目录（备份、录音、铃声等）会被拦截。"
+      : "黑名单路径由旧版组件清理，不读取白名单，命中即删。指向系统关键目录、共享存储根目录或白名单路径的规则会被自动移除。";
   renderRuleList();
 }
 
@@ -1092,6 +1104,10 @@ function addRuleItem() {
     toast("该规则会清理受保护的共享存储/系统目录，已拒绝");
     return;
   }
+  if (STATE.rules.type === "blacklist" && isProtectedBlacklistRule(v)) {
+    toast("该规则指向系统关键目录或共享存储根目录，已拒绝");
+    return;
+  }
   STATE.rules.lines.push(v);
   inp.value = "";
   renderRuleList();
@@ -1103,7 +1119,22 @@ function isProtectedMtRule(rule) {
   if (v === "/data/media/0" || v === "/data/media/0/" ||
       v === "/data/media/0/*" || v === "/data/media/0/.*" ||
       v === "/data/media/0/Download/.*" || v === "/data/media/0/Pictures/.*") return true;
-  return /^\/data\/media\/0\/\.transforms/.test(v);
+  if (/^\/data\/media\/0\/\.transforms/.test(v)) return true;
+  /* v5.0.4 起默认 MT 名单不再包含用户数据目录，升级时也会从旧名单移除。 */
+  const base = v.replace(/\/+$/, "");
+  return ["/data/media/0/TWRP", "/data/media/0/Recordings", "/data/media/0/Alarms", "/data/media/0/Ringtones",
+    "/data/media/0/Audiobooks", "/data/media/0/Podcasts", "/data/media/0/Subtitles", "/data/media/0/backups",
+    "/data/media/0/com.*"].includes(base);
+}
+
+/* 与 autopurge_ctl.sh 的黑名单迁移规则保持一致：系统关键目录和共享存储根目录本身不能写入黑名单。 */
+function isProtectedBlacklistRule(rule) {
+  const v = String(rule || "").trim().replace(/\/+$/, "");
+  if (!v) return false;
+  const rootWide = v.replace(/\*+$/, "").replace(/\.+$/, "").replace(/\/+$/, "");
+  if (["", "/data/media/0", "/storage/emulated/0", "/sdcard"].includes(rootWide)) return true;
+  return /^\/(system|vendor|product|odm|oem|apex|metadata|proc|sys|dev|data\/(adb|system|misc|app|dalvik-cache))($|\/)/.test(v) ||
+    /^\/([^/]*\/)?[^/]*\*/.test(v);
 }
 
 function deleteRuleItem(i) {
@@ -1114,6 +1145,10 @@ function deleteRuleItem(i) {
 async function saveRuleFile() {
   if (STATE.rules.type === "mtlist" && STATE.rules.lines.some(isProtectedMtRule)) {
     toast("MT 名单包含受保护规则，请先移除再保存");
+    return;
+  }
+  if (STATE.rules.type === "blacklist" && STATE.rules.lines.some(isProtectedBlacklistRule)) {
+    toast("黑名单包含指向系统关键目录或共享存储根目录的规则，请先移除再保存");
     return;
   }
   const path = FILES[STATE.rules.type];
@@ -1159,14 +1194,16 @@ async function triggerCleanup(mode, btnId) {
   if (!Bridge.ready) { toast("未连接 Root"); return; }
   const btn = document.getElementById(btnId);
   if (btn) btn.disabled = true;
-  const out = "/data/local/tmp/ap_clean_run.json";
   try {
-    // 后台执行，立即返回；界面不再等整轮清理跑完
-    await execCmd(`rm -f ${out}; nohup ${SHELL} "${CTL_SCRIPT}" clean ${mode} > ${out} 2>&1 &`, 8000);
+    // 后台执行，立即返回；结果文件由 root 独占创建，用完即删
+    const out = cleanerOutPath();
+    const started = await execCmd(`set -C; exec 3>'${out}' || exit 1; nohup ${SHELL} "${CTL_SCRIPT}" clean ${mode} >&3 2>&1 & exec 3>&-`, 8000);
+    if (started.errno !== 0) throw new Error("无法创建清理结果文件");
     toast("清理已在后台开始");
     (async () => {
       let res = null;
       for (let i = 0; i < 30 && !res; i++) { await sleep(1000); res = await readCleanerResult(out); }
+      if (res) await execCmd(`rm -f '${out}'`, 5000);
       if (res) toast(`完成：${res.run_files || 0} 文件，释放 ${fmt((res.freed_kb || 0) * 1024)}`);
       else toast("清理仍在后台执行");
       if (btn) btn.disabled = false;

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 核心控制与统计引擎 (v3.0)
+# AutoPurge Pro 核心控制与统计引擎
 # Author: liancan
 #
 # 设计要点：
@@ -194,6 +194,100 @@ log_event() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" >> "$1"
 }
 
+# 规则是否指向共享存储根目录本身，包括 /* 和 /.* 这类根级通配。
+rule_is_storage_root_wide() {
+    local base="${1%/}" root
+    base="${base%\*}"
+    base="${base%\.}"
+    base="${base%/}"
+    [ -z "$base" ] && return 0
+    for root in /data/media/0 /storage/emulated/0 /sdcard; do
+        [ "$base" = "$root" ] && return 0
+    done
+    return 1
+}
+
+# 把 /sdcard、/storage/emulated/0 前缀统一成物理路径 /data/media/0，结果放在 NORMALIZED_PATH。
+normalize_storage_path() {
+    case "$1" in
+        /sdcard/*) NORMALIZED_PATH="/data/media/0/${1#/sdcard/}" ;;
+        /sdcard) NORMALIZED_PATH="/data/media/0" ;;
+        /storage/emulated/0/*) NORMALIZED_PATH="/data/media/0/${1#/storage/emulated/0/}" ;;
+        /storage/emulated/0) NORMALIZED_PATH="/data/media/0" ;;
+        *) NORMALIZED_PATH="$1" ;;
+    esac
+}
+
+# 带通配符的规则（* 只匹配一级）与路径 $2 的关系。
+# 规则匹配 $2 本身或它的上级目录时返回 0。
+glob_rule_hits_path() {
+    local rule="${1#/}" path="${2#/}" rc pc
+    rule="${rule%/}"
+    path="${path%/}"
+    [ -n "$rule" ] && [ -n "$path" ] || return 1
+    while :; do
+        rc="${rule%%/*}"
+        pc="${path%%/*}"
+        # shellcheck disable=SC2254  # 规则里的 * 需要按通配符匹配
+        case "$pc" in
+            $rc) ;;
+            *) return 1 ;;
+        esac
+        # 规则先比较完：它命中了该路径本身或它的上级目录
+        [ "$rc" = "$rule" ] && return 0
+        # 路径先比较完：规则只是通过通配符替换才落到该路径内部，不算命中
+        [ "$pc" = "$path" ] && return 1
+        rule="${rule#*/}"
+        path="${path#*/}"
+    done
+}
+
+# 白名单的路径型条目，每行一条：去掉通配符及其后的内容、行尾斜杠和空白，
+# 统一成物理路径。只剩 / 的过宽条目丢弃。
+load_whitelist_paths() {
+    local raw entry normalized=""
+    WHITELIST_PATHS=""
+    [ -f "$WHITELIST" ] || return 0
+    raw=$(tr -d '\r' < "$WHITELIST" 2>/dev/null |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/\*.*$//' -e 's#/$##' |
+        grep '^/[^/]')
+    [ -n "$raw" ] || return 0
+    while IFS= read -r entry || [ -n "$entry" ]; do
+        normalize_storage_path "$entry"
+        normalized="$normalized$NORMALIZED_PATH
+"
+    done <<EOF
+$raw
+EOF
+    WHITELIST_PATHS="$normalized"
+}
+
+# 规则是否与白名单冲突：落在白名单路径之内、覆盖白名单路径的上级目录，
+# 或者通配符能匹配到白名单路径。白名单写明这些路径永远不会被清理，而旧版 MT 与
+# 黑名单组件不读取白名单，所以冲突规则在迁移阶段移除并写入日志。
+# $1=已规范化的规则
+rule_conflicts_whitelist() {
+    local rule="$1" entry oldifs="$IFS"
+    [ -n "$WHITELIST_PATHS" ] || return 1
+    IFS='
+'
+    set -f
+    for entry in $WHITELIST_PATHS; do
+        case "$rule" in
+            "$entry"|"$entry"/*) set +f; IFS="$oldifs"; return 0 ;;
+        esac
+        case "$entry" in
+            "$rule"/*) set +f; IFS="$oldifs"; return 0 ;;
+        esac
+        case "$rule" in
+            *\**) glob_rule_hits_path "$rule" "$entry" && { set +f; IFS="$oldifs"; return 0; } ;;
+        esac
+    done
+    set +f
+    IFS="$oldifs"
+    return 1
+}
+
 mt_rule_is_protected() {
     # MT 名单由历史 MTClear 二进制按 glob 直接删除，不读取白名单；执行前拦截会命中
     # 共享存储根目录、系统媒体 .transforms 目录或过宽隐藏通配符的旧规则。
@@ -205,33 +299,106 @@ mt_rule_is_protected() {
     return 1
 }
 
-sanitize_mt_list() {
-    # 移除旧版本遗留或手动加入的高风险 MT 规则；改动时保留其余规则和原文件换行。
-    local tmp line trimmed removed=0
-    [ -f "$MTLIST" ] || return 0
-    tmp="$MTLIST.sanitize.$$"
-    : > "$tmp" || return 1
+mt_rule_is_user_data() {
+    # v5.0.4 起默认 MT 名单不再包含用户数据目录；升级时从旧名单中移除这些条目。
+    local rule="${1%/}"
+    case "$rule" in
+        /data/media/0/TWRP|/data/media/0/Recordings|/data/media/0/Alarms|/data/media/0/Ringtones|/data/media/0/Audiobooks|/data/media/0/Podcasts|/data/media/0/Subtitles|/data/media/0/backups|"/data/media/0/com.*")
+            return 0 ;;
+    esac
+    return 1
+}
+
+mt_rule_remove_reason() {
+    local rule="$1"
+    RULE_REASON=""
+    normalize_storage_path "$rule"
+    rule="${NORMALIZED_PATH%/}"
+    mt_rule_is_protected "$rule" && { RULE_REASON="受保护路径"; return 0; }
+    mt_rule_is_user_data "$rule" && { RULE_REASON="用户数据目录"; return 0; }
+    rule_conflicts_whitelist "$rule" && { RULE_REASON="白名单路径"; return 0; }
+    return 1
+}
+
+# 黑名单由历史 TimingClear 二进制执行，命中即删且不读取白名单。
+# 系统关键目录、共享存储根目录本身和白名单路径下的规则不再保留。
+blacklist_rule_remove_reason() {
+    local rule="$1" prefix rest top
+    RULE_REASON=""
+    case "$rule" in ''|\#*) return 1 ;; esac
+    case "$rule" in /*) ;; *) return 1 ;; esac
+    normalize_storage_path "$rule"
+    rule="${NORMALIZED_PATH%/}"
+    rule_is_storage_root_wide "$rule" && { RULE_REASON="共享存储根目录"; return 0; }
+    case "$rule" in
+        /system|/system/*|/vendor|/vendor/*|/product|/product/*|/odm|/odm/*|/oem|/oem/*|\
+/apex|/apex/*|/metadata|/metadata/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|\
+/data/adb|/data/adb/*|/data/system|/data/system/*|/data/misc|/data/misc/*|\
+/data/app|/data/app/*|/data/dalvik-cache|/data/dalvik-cache/*)
+            RULE_REASON="系统关键目录"
+            return 0 ;;
+    esac
+    # 通配符位于前三段内的规则可能整体命中系统关键目录（命中目录本身或它的上级），逐个比较。
+    # 只是通过通配符替换才落到目录内部的规则（如 /data/data/*/cache/*）保留，否则通用的缓存规则会失效。
+    rest="${rule#/*/*/*/}"
+    if [ "$rest" = "$rule" ]; then top="$rule"; else top="${rule%"$rest"}"; fi
+    case "$top" in
+        *\**)
+            for prefix in /system /vendor /product /odm /oem /apex /metadata /proc /sys /dev \
+                    /data/adb /data/system /data/misc /data/app /data/dalvik-cache; do
+                glob_rule_hits_path "$rule" "$prefix" && { RULE_REASON="系统关键目录 $prefix"; return 0; }
+            done
+            ;;
+        esac
+    rule_conflicts_whitelist "$rule" && { RULE_REASON="白名单路径"; return 0; }
+    return 1
+}
+
+# $1=名单文件 $2=判定函数 $3=日志标签。判定函数把原因写入 RULE_REASON，返回 0 表示移除该行。
+# 只有确实移除了规则时才改写名单，其余规则和原有的换行保持不变。
+sanitize_rule_file() {
+    local file="$1" judge="$2" tag="$3" tmp line trimmed removed=0 kept=""
+    [ -f "$file" ] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
-        trimmed=$(printf '%s' "$line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-        if mt_rule_is_protected "$trimmed"; then
+        trimmed="${line#"${line%%[![:space:]]*}"}"
+        trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+        RULE_REASON=""
+        if "$judge" "$trimmed"; then
             removed=1
             if [ -f "$CLEAR_LOG" ]; then
-                log_event "$CLEAR_LOG" "[MT清理] 已忽略并移除受保护规则: $trimmed"
+                log_event "$CLEAR_LOG" "[$tag] 已移除规则（${RULE_REASON:-受保护}）: $trimmed"
             fi
             continue
         fi
-        printf '%s\n' "$line" >> "$tmp"
-    done < "$MTLIST"
-    if [ "$removed" -eq 1 ]; then
-        chmod 644 "$tmp" 2>/dev/null
-        if mv -f "$tmp" "$MTLIST"; then
-            return 0
-        fi
-        rm -f "$tmp"
-        return 1
-    fi
-    rm -f "$tmp"
+        kept="$kept$line
+"
+    done < "$file"
+    [ "$removed" -eq 1 ] || return 0
+    tmp="$file.sanitize.$$"
+    printf '%s' "$kept" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 644 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
     return 0
+}
+
+sanitize_mt_list() {
+    sanitize_rule_file "$MTLIST" mt_rule_remove_reason "MT清理"
+}
+
+sanitize_black_list() {
+    sanitize_rule_file "$BLACKLIST" blacklist_rule_remove_reason "黑名单"
+}
+
+# 名单和白名单自上次迁移后都没有变化时跳过逐行比较，避免每条命令都做完整扫描。
+sanitize_rule_lists() {
+    local stamp="$CONFIG_DIR/.rule_sanitize.stamp" current
+    current=$(stat -c '%n %Y %s' "$MTLIST" "$BLACKLIST" "$WHITELIST" 2>/dev/null | tr -d '\r')
+    if [ -n "$current" ] && [ "$(cat "$stamp" 2>/dev/null | tr -d '\r')" = "$current" ]; then
+        return 0
+    fi
+    sanitize_mt_list
+    sanitize_black_list
+    printf '%s\n' "$current" > "$stamp" 2>/dev/null
 }
 
 process_starttime() {
@@ -396,7 +563,8 @@ EOF_PATHS
     fi
 
     ensure_timing_conf
-    sanitize_mt_list
+    load_whitelist_paths
+    sanitize_rule_lists
 
     if [ ! -f "$STATS_JSON" ]; then
         init_tmp="$STATS_JSON.init.$$"
@@ -560,8 +728,9 @@ release_clean_lock() {
 do_cleanup() {
     local mode="${1:-all}"
 
-    # 直接执行 clean（如开机/定时入口）时也确保旧 MT 规则先被过滤。
-    sanitize_mt_list
+    # 直接执行 clean（如开机/定时入口）时也确保旧 MT 规则和黑名单规则先被过滤。
+    load_whitelist_paths
+    sanitize_rule_lists
 
     if [ "$mode" = "auto" ]; then
         local master
@@ -1211,7 +1380,7 @@ clear_logs_cmd() {
 # ---------------------------------------------------------------- 命令分发
 
 
-# ===== 扫描引擎（3.0 新增）=====
+# ===== 扫描引擎 =====
 # 引擎只读，不删除任何文件；输出 JSON 给 WebUI 或 Shell 决策层。
 scan_cmd() {
     local what="${2:-apps}"

@@ -1,6 +1,6 @@
 # Source package notes
 
-Installable module baseline: **AutoPurge Pro v5.0.3 (versionCode 5003)**.
+Installable module baseline: **AutoPurge Pro v5.0.4 (versionCode 5004)**.
 
 - Module identity: `Clear_Rubbish`
 - Shell control, scheduled tasks and compatibility workers: `bin/`
@@ -18,3 +18,10 @@ v5.0.2 adds MT rule migration/filtering so legacy `MT.conf` entries cannot delet
 
 v5.0.3 adds the PolyForm Noncommercial License 1.0.0 (`LICENSE`) and updates the
 bundled copyright/license notice; cleanup behavior is unchanged.
+
+v5.0.4 fixes a script-injection vector in the residue list of the WebUI, stores cleanup
+results in exclusively created temporary files, enforces package-name whitelist entries
+in the native executor, and adds rule-list protection: MT rules that point at user data
+directories, rules under whitelisted paths, and blacklist rules that target system
+directories or the shared-storage root are removed from the user's lists at upgrade time
+and logged to `Clear.log`. See the root `CHANGELOG.md` for details.

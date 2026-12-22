@@ -1,7 +1,7 @@
 id=Clear_Rubbish
 name=AutoPurge Pro
-version=v5.0.3
-versionCode=5003
+version=v5.0.4
+versionCode=5004
 author=liancan
 description=KernelSU Root cleanup module with WebUI, safe cache scanning and storage analysis
 updateJson=https://modules.kernelsu.org/api/v1/modules/Clear_Rubbish/update.json

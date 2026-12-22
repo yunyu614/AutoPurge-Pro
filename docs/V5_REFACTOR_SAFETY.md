@@ -16,6 +16,16 @@
 - 宽泛父目录、通配路径和高风险系统目录不得作为递归清理根。
 - 白名单必须同时参与扫描展示和执行端校验。
 
+## 规则名单保护
+
+旧版 `MTClear` 与 `TimingClear` 直接读取共享存储中的 MT 名单和黑名单，不读取白名单。`autopurge_ctl.sh` 在名单或白名单发生变化后执行迁移，移除的规则逐条写入 `Clear.log`：
+
+- MT 名单：指向 `/data/media/0` 下用户数据目录的规则，包括 `TWRP`、`Recordings`、`Alarms`、`Ringtones`、`Audiobooks`、`Podcasts`、`Subtitles`、`backups` 和 `com.*`。
+- 两份名单：落在白名单路径型条目之下的规则，覆盖白名单路径上级目录的规则，以及通配符能匹配到白名单路径本身的规则。`/sdcard` 与 `/storage/emulated/0` 前缀按 `/data/media/0` 比较。
+- 黑名单：指向系统关键目录（`/system`、`/vendor`、`/product`、`/data/adb`、`/data/system` 等）或共享存储根目录本身的规则。
+
+迁移只移除规则，不会新增。通用的通配规则（如 `/data/data/*/cache/*`）保留；只是通过通配符替换才落到受保护目录内部的规则不会被移除。WebUI 的规则编辑页使用相同的判断拦截这类规则。
+
 ## 递归删除
 
 - 使用目录文件描述符相对操作。

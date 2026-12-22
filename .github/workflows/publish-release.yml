@@ -16,6 +16,43 @@ jobs:
       - name: Checkout release metadata
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      - name: Wait for the validation build of this commit
+        # Tags do not trigger the validation workflow. The release needs the artifact of a
+        # successful "Validate and Build" run for exactly this commit, so wait for it instead
+        # of failing when the tag is pushed before the run has finished.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          started=$SECONDS
+          deadline=$((SECONDS + 1800))
+          while :; do
+            counts="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100" | jq -r '
+              [.workflow_runs[] | select(.name == "Validate and Build AutoPurge Pro")]
+              | [(map(select(.conclusion == "success")) | length),
+                 (map(select(.status != "completed")) | length),
+                 (map(select(.status == "completed" and .conclusion != "success")) | length)]
+              | @tsv')"
+            read -r success running failed <<< "$counts"
+            success="${success:-0}" running="${running:-0}" failed="${failed:-0}"
+            echo "validation runs for ${GITHUB_SHA}: success=$success running=$running failed=$failed"
+            [ "$success" -gt 0 ] && break
+            if [ "$running" -eq 0 ] && [ $((SECONDS - started)) -ge 60 ]; then
+              if [ "$failed" -gt 0 ]; then
+                echo "The validation workflow failed for $GITHUB_SHA. Fix main before tagging this commit." >&2
+              else
+                echo "No validation run was found for $GITHUB_SHA. It runs on pushes to main; push the commit to main first." >&2
+              fi
+              exit 1
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Timed out after 30 minutes waiting for the validation workflow of $GITHUB_SHA." >&2
+              exit 1
+            fi
+            sleep 20
+          done
+
       - name: Locate successful validation build for this commit
         id: build
         env:
@@ -32,7 +69,7 @@ jobs:
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
 
       - name: Download the tested installable module ZIP
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: AutoPurge-Pro-module-${{ github.sha }}
           run-id: ${{ steps.build.outputs.run_id }}

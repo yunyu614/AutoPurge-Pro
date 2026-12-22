@@ -32,7 +32,7 @@
 #define MAX_APPS 4096
 #define PKG_LEN 160
 #define PATH_LEN 512
-#define VERSION "5.0.3"
+#define VERSION "5.0.4"
 
 typedef struct {
     char pkg[PKG_LEN];
@@ -324,7 +324,7 @@ static int cmd_cache(long min_bytes, int skip_running, int limit, int offset) {
     int emitted = (limit > 0 && begin + limit < count) ? limit : (count - begin);
     for (int i = begin; i < begin + emitted; i++) {
         CacheEntry *e = &entries[i];
-        if (i) putchar(',');
+        if (i > begin) putchar(',');
         printf("{\"package\":");
         json_str(e->pkg);
         printf(",\"uid\":%d,\"size\":%llu,\"size_data\":%llu,\"size_de\":%llu,\"size_external\":%llu",
@@ -693,6 +693,7 @@ static int cmd_system(const char *rules_file, const char *whitelist_file) {
  *   3. 逐级检查没有符号链接（防止 /data/user/0/x/cache -> ../.. 逃逸）
  *   4. 不在保护清单里
  *   5. 目标存在且是目录或普通文件
+ * 缓存路径还会取出包名，再核对一次包名型白名单。
  * 默认 dry-run，必须显式 --apply 才真正删除。删除目录时清空内容但保留目录本身，
  * 免得应用下次启动因为缓存目录缺失而重建失败。
  */
@@ -946,6 +947,49 @@ static int is_manual_shared_file_path(const char *path) {
     return 1;
 }
 
+/* 路径段中是否出现 ".."。文件名里的连续点（如 a..b）不是目录穿越，不应被误拦。 */
+static int has_dotdot_segment(const char *path) {
+    const char *p = path;
+    while (*p) {
+        const char *seg = p;
+        while (*p && *p != '/') p++;
+        if (p - seg == 2 && seg[0] == '.' && seg[1] == '.') return 1;
+        while (*p == '/') p++;
+    }
+    return 0;
+}
+
+/*
+ * 从精确缓存路径中取出包名，供执行端核对包名型白名单。
+ * 不是缓存路径时返回 0。
+ */
+static int cache_path_package(const char *path, char *pkg, size_t cap) {
+    static const char *user_roots[] = {"/data/user/", "/data/user_de/", NULL};
+    static const char shared_mark[] = "/Android/data/";
+    const char *start = NULL;
+    for (int i = 0; user_roots[i]; i++) {
+        size_t n = strlen(user_roots[i]);
+        const char *end = NULL;
+        if (strncmp(path, user_roots[i], n) != 0) continue;
+        if (!numeric_segment(path + n, &end) || *end != '/') return 0;
+        start = end + 1;
+        break;
+    }
+    if (!start) {
+        if (!is_exact_shared_cache_path(path)) return 0;
+        const char *mark = strstr(path, shared_mark);
+        if (!mark) return 0;
+        start = mark + sizeof(shared_mark) - 1;
+    }
+    const char *slash = strrchr(start, '/');
+    if (!slash || slash == start || strcmp(slash, "/cache") != 0) return 0;
+    size_t len = (size_t)(slash - start);
+    if (len == 0 || len >= cap) return 0;
+    memcpy(pkg, start, len);
+    pkg[len] = '\0';
+    return 1;
+}
+
 static int path_is_allowed(const char *path) {
     for (int i = 0; i < PROTECTED_COUNT; i++)
         if (str_prefix(path, g_protected_prefix[i])) return 0;
@@ -1116,7 +1160,7 @@ static int cmd_clean(int apply) {
 
         const char *reject = NULL;
         if (line[0] != '/') reject = "not_absolute";
-        else if (strstr(line, "..")) reject = "path_traversal";
+        else if (has_dotdot_segment(line)) reject = "path_traversal";
         else if (strpbrk(line, "\"'`|;&$<>")) reject = "illegal_char";
         else if (!path_is_allowed(line)) reject = "outside_allowed_roots";
         else if (path_has_symlink(line)) reject = "symlink_component";
@@ -1125,6 +1169,9 @@ static int cmd_clean(int apply) {
         if (!reject && lstat(line, &st) != 0) reject = "not_found";
         if (!reject && is_manual_shared_file_path(line) && !S_ISREG(st.st_mode)) reject = "manual_file_only";
         if (!reject && !S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) reject = "not_regular";
+        char pkg[PKG_LEN];
+        if (!reject && cache_path_package(line, pkg, sizeof(pkg)) &&
+            whitelist_pkg_match(pkg)) reject = "whitelisted_package";
 
         if (!first) putchar(',');
         first = 0;

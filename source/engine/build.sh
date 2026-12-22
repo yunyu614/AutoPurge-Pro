@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the Android ARM64 scanner with the Android NDK (same ABI/API as Release CI).
+# Build the Android ARM64 scanner with the Android NDK (same flags as Release CI).
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -32,9 +32,19 @@ if [ ! -x "$COMPILER" ] && ! command -v "$COMPILER" >/dev/null 2>&1; then
     exit 2
 fi
 
+# Keep in sync with .github/workflows/validate.yml (build-module job):
+#   a dynamic Bionic PIE with 16 KiB max-page-size. A static Bionic executable
+#   carries an under-aligned PT_TLS segment that Android 17 rejects, and a host
+#   glibc build does not run on Android at all.
 OUTPUT="${OUTPUT:-$SCRIPT_DIR/autopurge_scan}"
-"$COMPILER" -static -O2 -Wall -Wextra -o "$OUTPUT" "$SCRIPT_DIR/autopurge_scan.c"
+"$COMPILER" -fPIE -pie -O2 -Wall -Wextra -Wl,-z,max-page-size=16384 \
+    -o "$OUTPUT" "$SCRIPT_DIR/autopurge_scan.c"
 if command -v file >/dev/null 2>&1; then
     file "$OUTPUT"
+fi
+# Refuse host builds: an Android executable is linked by the Bionic linker.
+if grep -q -e 'ld-linux-aarch64' -e 'GLIBC_' "$OUTPUT" 2>/dev/null; then
+    echo "Built binary is not an Android (Bionic) executable: $COMPILER" >&2
+    exit 2
 fi
 echo "built Android ARM64 scanner: $OUTPUT"

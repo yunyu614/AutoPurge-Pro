@@ -16,8 +16,9 @@
 1. 更新 `source/module.prop` 中的 `version` 和严格递增的 `versionCode`（正式版不要使用 `-dev` 等预览后缀；`versionCode` 必须高于此前所有已接受版本，包括预发布版本，且不能复用已发布版本码）。
 2. 更新根目录 `CHANGELOG.md` 与 `MODULE_DESCRIPTION.md`（如功能描述有变化）。
 3. 将完成验证的提交推送到默认分支，等待 `Validate and Build AutoPurge Pro` 的静态检查与构建任务全部成功。
+   发布工作流在推送 tag 后也会先等待该提交的验证成功，最长 30 分钟；仍然建议确认验证通过后再推送 tag。
 4. 确认构建产物属于该提交，且 ZIP 根目录直接包含 `module.prop`。
-5. 创建与 `module.prop` 的 `version` 完全一致的标签，例如 `v5.0.3`。
+5. 创建与 `module.prop` 的 `version` 完全一致的标签，例如 `v5.0.4`。
 6. `publish-release.yml` 自动定位该提交的成功 CI 构建，下载对应 ZIP，检查 ZIP 完整性、模块 ID、版本和 versionCode，然后调用 KernelSU 官方 action 创建草稿、上传唯一模块 ZIP，最后发布为不可变 Release。
 7. 模块已通过首次审核后，KernelSU Modules 会自动接收新的不可变 Release。通常数分钟内完成同步，最迟约 15 分钟兜底同步。
 

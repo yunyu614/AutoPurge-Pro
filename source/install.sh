@@ -1,5 +1,5 @@
 ##########################################################################################
-# AutoPurge Pro v5.0.3 安装脚本
+# AutoPurge Pro v5.0.4 安装脚本
 # Author: liancan
 ##########################################################################################
 SKIPMOUNT=false
@@ -88,13 +88,14 @@ ask_feature() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v5.0.3"
+    ui_print "   AutoPurge Pro v5.0.4"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
     ui_print " - 新增: 独立扫描引擎，自动发现应用与缓存"
     ui_print " - 新增: 应用占用分析（私有数据 + Android/data + obb）"
     ui_print " - 新增: 六道校验清理执行器，扫描与删除分离"
     ui_print " - 修正: 白名单真正生效（路径前缀 + 包名双匹配）"
+    ui_print " - 修正: 残留列表注入、执行端包名白名单与规则名单保护"
     ui_print " - 移除: 文件整理与归档功能"
     ui_print "===================================================="
 }
@@ -191,7 +192,8 @@ on_install() {
     [ -f "$TARGET_DIR/Clear.log" ] || : > "$TARGET_DIR/Clear.log"
     [ -f "$TARGET_DIR/History_Files.log" ] || : > "$TARGET_DIR/History_Files.log"
 
-    # 升级迁移：移除旧 MT.conf 中会误删 .transforms 及过宽隐藏通配符的高风险规则。
+    # 升级迁移：移除名单中的高风险规则并写入日志，包括会误删 .transforms 及过宽通配符的 MT 规则、
+    # 指向用户数据目录的 MT 规则、落在白名单路径下的规则，以及指向系统关键目录和共享存储根目录的黑名单规则。
     AUTOPURGE_MODDIR="$MODPATH" AUTOPURGE_CONFIG_DIR="$TARGET_DIR" \
         sh "$MODPATH/bin/autopurge_ctl.sh" sanitize_rules >/dev/null 2>&1 || true
 

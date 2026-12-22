@@ -152,6 +152,8 @@ jobs:
           printf ' 已清理: %s\n' "/data/media/0/com.safe"
           SH
           chmod +x "$tmp/module/bin/TimingClear" "$tmp/module/bin/MTClear"
+          # The whitelist is honoured during rule migration: MT rules under it are removed.
+          printf '# test whitelist\n/data/media/0/Tencent/\n/data/media/0/Pictures/\n' > "$tmp/config/名单配置/白名单.conf"
           cat > "$tmp/config/名单配置/MT.conf" <<'EOF'
           /data/media/0/.*
           /data/media/0/.transforms
@@ -160,6 +162,11 @@ jobs:
           /data/media/0/Pictures/.*
           /data/media/0/com.safe/
           /data/media/0/MT2/.recycle/
+          /data/media/0/TWRP/
+          /data/media/0/Recordings
+          /data/media/0/com.*
+          /data/media/0/Tencent/ams/
+          /data/media/0/Pictures/dragImgs/
           EOF
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh sanitize_rules > "$tmp/sanitize-result.json"
@@ -171,7 +178,8 @@ jobs:
           assert open(sys.argv[3], encoding="utf-8").read().strip() == '{"status":"ok"}', sys.argv[3]
           assert "/data/media/0/com.safe/" in seen, seen
           assert "/data/media/0/MT2/.recycle/" in seen, seen
-          for bad in ("/data/media/0/.*", "/data/media/0/.transforms", "/data/media/0/.transforms/synthetic/", "/data/media/0/Download/.*", "/data/media/0/Pictures/.*"):
+          for bad in ("/data/media/0/.*", "/data/media/0/.transforms", "/data/media/0/.transforms/synthetic/", "/data/media/0/Download/.*", "/data/media/0/Pictures/.*",
+                      "/data/media/0/TWRP/", "/data/media/0/Recordings", "/data/media/0/com.*", "/data/media/0/Tencent/ams/", "/data/media/0/Pictures/dragImgs/"):
               assert bad not in seen, (bad, seen)
           persisted = open(sys.argv[2], encoding="utf-8").read().splitlines()
           assert persisted == seen, (persisted, seen)
@@ -185,6 +193,51 @@ jobs:
           install = Path("source/install.sh").read_text(encoding="utf-8")
           assert "sanitize_rules" in install
           print("default MT template and install-time migration passed")
+          PY
+
+      - name: Test blacklist protected-path migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/module/bin" "$tmp/config/名单配置" "$tmp/config/自定义定时设置"
+          printf '/data/data/com.tencent.mobileqq/\n/data/media/0/DCIM/\n' > "$tmp/config/名单配置/白名单.conf"
+          cat > "$tmp/config/名单配置/黑名单.conf" <<'EOF'
+          /data/data/*/cache/*
+          /data/media/0/Android/data/*/cache/*
+          /data/data/com.tencent.mobileqq/lib/
+          /data/media/0/DCIM/.thumbnails
+          /storage/emulated/0/DCIM/100ANDRO/x.jpg
+          /data/system/x
+          /data/adb/x
+          /data/media/0
+          /sdcard/.*
+          /data/tombstones/*
+          EOF
+          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
+            sh source/bin/autopurge_ctl.sh sanitize_rules > "$tmp/sanitize-result.json"
+          python3 - "$tmp/config/名单配置/黑名单.conf" "$tmp/sanitize-result.json" "$tmp/config/Clear.log" <<'PY'
+          import sys
+          kept = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          assert open(sys.argv[2], encoding="utf-8").read().strip() == '{"status":"ok"}', sys.argv[2]
+          # Generic cache rules stay; rules inside whitelisted paths, system directories
+          # and the shared-storage root itself are removed and logged.
+          assert kept == ["/data/data/*/cache/*", "/data/media/0/Android/data/*/cache/*", "/data/tombstones/*"], kept
+          log = open(sys.argv[3], encoding="utf-8").read()
+          assert log.count("已移除规则") == 7, log
+          PY
+          # The shipped templates must not contain rules that the migration would remove.
+          python3 - <<'PY'
+          from pathlib import Path
+          mt = [line.strip() for line in Path("source/Configuration_File/名单配置/MT.conf").read_text(encoding="utf-8").splitlines()]
+          mt = [line for line in mt if line and not line.startswith("#")]
+          banned = {"/data/media/0/TWRP", "/data/media/0/Recordings", "/data/media/0/Alarms", "/data/media/0/Ringtones",
+                    "/data/media/0/Audiobooks", "/data/media/0/Podcasts", "/data/media/0/Subtitles", "/data/media/0/backups",
+                    "/data/media/0/Tencent", "/data/media/0/Pictures/dragImgs"}
+          assert not banned & {line.rstrip("/") for line in mt}, mt
+          assert not any(line.startswith("/data/media/0/com.") and line.endswith("*") for line in mt), mt
+          print("blacklist protected-path migration and default templates passed")
           PY
 
       - name: Validate KernelSU Modules package and metadata
@@ -484,6 +537,52 @@ jobs:
           print("packages.list multi-user cache discovery tests passed")
           PY
 
+      - name: Test executor package whitelist, cache pagination and dot-dot handling
+        shell: bash
+        run: |
+          set -euo pipefail
+          user10=/data/user/10/com.autopurge.test
+          user10b=/data/user/10/com.autopurge.two
+          shared=/data/media/0/AutoPurge-CI-dot
+          trap 'sudo rm -rf "$user10" "$user10b" "$shared" /data/system/packages.list /tmp/autopurge-wl-pkg /tmp/autopurge-wl.json /tmp/autopurge-page.json /tmp/autopurge-dotdot.json' EXIT
+          sudo mkdir -p "$user10/cache" "$user10b/cache" "$shared" /data/system /data/media/0
+          printf 'com.autopurge.test 1010001 0 /data/user/10/com.autopurge.test default 3003\ncom.autopurge.two 1010002 0 /data/user/10/com.autopurge.two default 3003\n' | sudo tee /data/system/packages.list >/dev/null
+          printf 'ce\n' | sudo tee "$user10/cache/ce.tmp" >/dev/null
+          printf 'cache\n' | sudo tee "$user10b/cache/b.tmp" >/dev/null
+          # --offset 1 must emit valid JSON for the second page.
+          sudo /tmp/autopurge_scan_check cache --min 0 --limit 1 --offset 1 --whitelist /dev/null > /tmp/autopurge-page.json
+          python3 - /tmp/autopurge-page.json <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert len(result["items"]) == 1 and result["items"][0]["package"] == "com.autopurge.test", result
+          print("cache pagination emits valid JSON")
+          PY
+          # A package-name whitelist entry is enforced by the executor itself.
+          printf 'com.autopurge.test\n' | sudo tee /tmp/autopurge-wl-pkg >/dev/null
+          { printf '%s\n' "$user10/cache"; printf '%s\n' "$user10b/cache"; } | \
+            sudo /tmp/autopurge_scan_check clean --apply --whitelist /tmp/autopurge-wl-pkg > /tmp/autopurge-wl.json
+          python3 - /tmp/autopurge-wl.json "$user10/cache/ce.tmp" "$user10b/cache/b.tmp" <<'PY'
+          import json, os, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["deleted"] == 1 and result["rejected"] == 1, result
+          assert result["results"][0]["reason"] == "whitelisted_package", result
+          assert os.path.exists(sys.argv[2]), "whitelisted package cache was deleted"
+          assert not os.path.exists(sys.argv[3]), "non-whitelisted package cache was not cleaned"
+          print("executor honours package-name whitelist entries")
+          PY
+          # Two consecutive dots inside a file name are not directory traversal.
+          printf 'dot' | sudo tee "$shared/a..b.bin" >/dev/null
+          { printf '%s\n' "$shared/a..b.bin"; printf '%s\n' "$shared/../escape.bin"; } | \
+            sudo /tmp/autopurge_scan_check clean --whitelist /dev/null > /tmp/autopurge-dotdot.json
+          python3 - /tmp/autopurge-dotdot.json "$shared/a..b.bin" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          statuses = {item["path"]: item["status"] for item in result["results"]}
+          assert statuses[sys.argv[2]] == "would_delete", result
+          assert result["results"][1]["reason"] == "path_traversal", result
+          print("dot-dot handling distinguishes file names from traversal")
+          PY
+
       - name: Test explicit shared-file deletion and fd-relative containment
         shell: bash
         run: |
@@ -761,6 +860,34 @@ jobs:
           print("WebUI IDs, four-tab navigation, version labels and KernelSU update endpoint passed")
           PY
 
+      - name: Verify version identifiers are consistent
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          prop = Path("source/module.prop").read_text(encoding="utf-8")
+          version = re.search(r"^version=(.+)$", prop, re.MULTILINE).group(1).strip()
+          code = re.search(r"^versionCode=(\d+)$", prop, re.MULTILINE).group(1)
+          assert version.startswith("v") and version[1:], version
+          plain = version[1:]
+          html = Path("source/webroot/index.html").read_text(encoding="utf-8")
+          for element_id in ("topVersion", "mineVersion", "aboutVersion"):
+              assert f'id="{element_id}">{version}<' in html, f"{element_id} does not show {version}"
+          assert f"style.css?v={code}" in html and f"app.js?v={code}" in html, "cache-busting query must match versionCode"
+          assert f'#define VERSION "{plain}"' in Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
+          assert f"AutoPurge Pro {version}" in Path("source/install.sh").read_text(encoding="utf-8")
+          assert f"AutoPurge Pro {version}" in Path("source/bin/interval_daemon.sh").read_text(encoding="utf-8")
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          assert f"当前发布基线：**{version} · VersionCode {code}" in changelog, "CHANGELOG baseline"
+          assert f"## {version}" in changelog, f"CHANGELOG has no section for {version}"
+          assert f"**AutoPurge Pro {version} (versionCode {code})**" in Path("source/CHANGELOG.md").read_text(encoding="utf-8")
+          assert f"本文以 {version}（VersionCode {code}）" in Path("docs/REPOSITORY_STRUCTURE.md").read_text(encoding="utf-8")
+          assert f"VERSION {plain}" in Path("assets/readme/autopurge-hero.svg").read_text(encoding="utf-8")
+          print(f"version identifiers are consistent: {version} ({code})")
+          PY
+
   build-module:
     runs-on: ubuntu-latest
     needs: static-checks
@@ -802,6 +929,20 @@ jobs:
               assert align >= 64, f"ARM64 PT_TLS alignment below 64: {line}"
           print("ARM64 ELF TLS alignment passed:", tls or "no executable PT_TLS segment")
           PY
+
+      - name: Verify the scanner is an Android Bionic build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A host glibc build must never reach the module ZIP: it does not run on Android.
+          if grep -q -e 'ld-linux-aarch64' -e 'GLIBC_' source/engine/autopurge_scan; then
+            echo "scanner looks like a host glibc build" >&2
+            exit 1
+          fi
+          ndk="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$ndk/llvm-readelf" -lW source/engine/autopurge_scan > /tmp/autopurge-elf-interp.txt
+          grep -E '^\s*INTERP\s' /tmp/autopurge-elf-interp.txt
+          grep -E '^\s*INTERP\s.*\s/system/bin/linker64$' /tmp/autopurge-elf-interp.txt > /dev/null
 
       - name: Build installable module ZIP
         id: package

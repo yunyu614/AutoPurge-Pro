@@ -1,0 +1,29 @@
+name: 功能建议
+description: 提出新功能或改进建议
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题
+      description: 描述使用中遇到的不便，而不是直接给出实现方式。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你期望的做法
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: 对清理范围的影响
+      description: 这个功能会不会新增或扩大自动删除的路径？如果会，请说明如何保证用户数据不被误删。
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过现有 issue，没有重复的建议。
+          required: true
