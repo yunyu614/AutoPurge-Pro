@@ -634,7 +634,7 @@ function renderCacheList() {
           <div class="app-name">${esc(appName(it.package))}</div>
           <div class="app-pkg">${esc(it.package)}</div>
         </div>
-        <div class="app-size ${it.size > 104857600 ? "big" : ""}">${fmt(it.size)}</div>
+        <div class="app-size ${it.size > 1073741824 ? "big" : ""}">${fmt(it.size)}</div>
       </div>`;
   }).join("");
   updateSelSummary();

@@ -821,7 +821,7 @@ jobs:
           echo "uninstall preserves user configuration and removes orphan bookkeeping"
       
       - name: Check WebUI JavaScript syntax
-        run: node --check source/webroot/app.js
+        run: node --check source/webroot/app.js && node --check source/webroot/ui-effects.js
 
       - name: Validate WebUI structure and unique element IDs
         shell: bash
