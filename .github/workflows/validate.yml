@@ -940,9 +940,18 @@ jobs:
             exit 1
           fi
           ndk="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$ndk/llvm-readelf" -lW source/engine/autopurge_scan > /tmp/autopurge-elf-interp.txt
-          grep -E '^\s*INTERP\s' /tmp/autopurge-elf-interp.txt
-          grep -E '^\s*INTERP\s.*\s/system/bin/linker64$' /tmp/autopurge-elf-interp.txt > /dev/null
+          headers=/tmp/autopurge-elf-headers.txt
+          "$ndk/llvm-readelf" -lW source/engine/autopurge_scan > "$headers"
+          grep -E '^\s*INTERP' "$headers" || {
+            echo "scanner has no INTERP segment; it must be a dynamic Bionic executable" >&2
+            exit 1
+          }
+          # llvm-readelf prints the interpreter on its own line; GNU readelf puts it on the INTERP line.
+          if ! grep -q '/system/bin/linker64' "$headers"; then
+            echo "scanner is not linked against the Android Bionic linker:" >&2
+            cat "$headers" >&2
+            exit 1
+          fi
 
       - name: Build installable module ZIP
         id: package
