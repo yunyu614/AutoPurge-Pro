@@ -1,6 +1,6 @@
 # Source package notes
 
-Installable module baseline: **AutoPurge Pro v5.0.4 (versionCode 5004)**.
+Installable module baseline: **AutoPurge Pro v5.0.4-ui (versionCode 5005)**.
 
 - Module identity: `Clear_Rubbish`
 - Shell control, scheduled tasks and compatibility workers: `bin/`
@@ -25,3 +25,6 @@ in the native executor, and adds rule-list protection: MT rules that point at us
 directories, rules under whitelisted paths, and blacklist rules that target system
 directories or the shared-storage root are removed from the user's lists at upgrade time
 and logged to `Clear.log`. See the root `CHANGELOG.md` for details.
+
+v5.0.4-ui redesigns the WebUI: larger type, grouped cards, translucent bars and motion effects
+that live in `ui-effects.js`. Cleanup behavior is identical to v5.0.4; the version code is 5005.

@@ -29,7 +29,7 @@ body:
     attributes:
       label: 模块版本
       description: 在 WebUI「我的」页面或 Root 管理器的模块列表中查看
-      placeholder: v5.0.4
+      placeholder: v5.0.4-ui
     validations:
       required: true
   - type: input
