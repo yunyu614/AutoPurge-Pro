@@ -1156,6 +1156,17 @@ run_clean_cmd() {
 
 # ---------------------------------------------------------------- 服务编排
 
+wait_daemon() {
+    # $1=程序路径。MainControl 也会按配置拉起 SmartClear 和 LogClear；
+    # 先等它最多 3 秒，避免两边同时启动而出现两个相同的进程。
+    local n=0
+    while [ "$n" -lt 3 ] && ! pgrep -f "$1" >/dev/null 2>&1; do
+        sleep 1
+        n=$((n + 1))
+    done
+    pgrep -f "$1" >/dev/null 2>&1
+}
+
 apply_services() {
     init_env
     local master timed mt logc
@@ -1183,14 +1194,14 @@ apply_services() {
             AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
         fi
         if [ "$mt" = "true" ]; then
-            if [ -x "$MODDIR/bin/SmartClear" ] && ! pgrep -f "$MODDIR/bin/SmartClear" >/dev/null 2>&1; then
+            if [ -x "$MODDIR/bin/SmartClear" ] && ! wait_daemon "$MODDIR/bin/SmartClear"; then
                 /system/bin/sh "$MODDIR/Service_Config/Service_Smart"
             fi
         else
             pkill -f "$MODDIR/bin/SmartClear" 2>/dev/null
         fi
         if [ "$logc" = "true" ]; then
-            if [ -x "$MODDIR/bin/LogClear" ] && ! pgrep -f "$MODDIR/bin/LogClear" >/dev/null 2>&1; then
+            if [ -x "$MODDIR/bin/LogClear" ] && ! wait_daemon "$MODDIR/bin/LogClear"; then
                 /system/bin/sh "$MODDIR/Service_Config/Service_Log"
             fi
         else
