@@ -214,6 +214,10 @@ jobs:
           /data/media/0
           /sdcard/.*
           /data/tombstones/*
+          /data/media/0/.zzz
+          /data/media/0/.2345*
+          /data/media/0/.com.kuaishou.nebula/
+          /data/media/0/..*
           EOF
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh sanitize_rules > "$tmp/sanitize-result.json"
@@ -223,9 +227,12 @@ jobs:
           assert open(sys.argv[2], encoding="utf-8").read().strip() == '{"status":"ok"}', sys.argv[2]
           # Generic cache rules stay; rules inside whitelisted paths, system directories
           # and the shared-storage root itself are removed and logged.
-          assert kept == ["/data/data/*/cache/*", "/data/media/0/Android/data/*/cache/*", "/data/tombstones/*"], kept
+          # Hidden-file rules under the shared-storage root stay; only the two over-wide
+          # root patterns (/data/media/0/..* and /data/media/0/.*) are removed.
+          assert kept == ["/data/data/*/cache/*", "/data/media/0/Android/data/*/cache/*", "/data/tombstones/*",
+                          "/data/media/0/.zzz", "/data/media/0/.2345*", "/data/media/0/.com.kuaishou.nebula/"], kept
           log = open(sys.argv[3], encoding="utf-8").read()
-          assert log.count("已移除规则") == 7, log
+          assert log.count("已移除规则") == 8, log
           PY
           # The shipped templates must not contain rules that the migration would remove.
           python3 - <<'PY'

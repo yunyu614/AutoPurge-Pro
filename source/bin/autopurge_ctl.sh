@@ -342,8 +342,9 @@ blacklist_rule_remove_reason() {
     rule="${NORMALIZED_PATH%/}"
     rule_is_storage_root_wide "$rule" && { RULE_REASON="共享存储根目录"; return 0; }
     # 根目录下以两个点开头的隐藏文件通配，范围过宽，界面也会拒绝保存这一条
+    # 引号里的模式按字面比较：只匹配这两条规则本身，不会连带其它以点开头的路径。
     case "$rule" in
-        /data/media/0/..*|/data/media/0/.*) RULE_REASON="过宽的隐藏文件通配"; return 0 ;;
+        '/data/media/0/..*'|'/data/media/0/.*') RULE_REASON="过宽的隐藏文件通配"; return 0 ;;
     esac
     case "$rule" in
         /system|/system/*|/vendor|/vendor/*|/product|/product/*|/odm|/odm/*|/oem|/oem/*|\
