@@ -567,26 +567,47 @@ init_env() {
     if [ ! -f "$MAIN_CONF" ]; then
         init_tmp="$MAIN_CONF.init.$$"
         cat > "$init_tmp" <<'EOF_MAINCONF'
-// AutoPurge Pro 全局配置文件 (Author: liancan)
+# AutoPurge Pro 全局配置文件
+# 每一项写成“名称=值”，开关填 true 或 false。安装后可以在 WebUI 里修改。
+# 以 # 开头的行是说明。
+
+# 总开关。关闭后所有自动清理都不执行，手动清理不受影响。
 master_switch=true
+
+# 定时清理。按“自定义定时设置/定时设置.conf”里的时间执行。
 timed_cleaning=true
+
+# MT 名单清理。自动清理时处理 MT 名单；打开 MT 管理器时也会执行一次。
 mt_cleaning=true
+
+# 日志维护。Clear.log 超过下面设定的大小时清理。
 log_cleaning=true
+
+# 日志大小阈值，可选 512K / 1M / 2M / 5M / 10M
 log_purge_size=2M
+
+# 安装包清理。只处理 FilePaths.conf 中 download 指定的目录里两层以内的
+# APK / XAPK / APKS / APKM 文件。
 apk_cleaning=true
+
+# 模块残留清理。只删除模块自身目录里的 .bak 和 .backup 文件。
 module_residue_cleaning=true
+
+# 黑名单清理。自动清理时处理黑名单。
 blacklist_cleaning=true
 
-// 深度清理：处理可重新下载的应用缓存（网页、广告、插件与离线资源）
+# 深度清理。处理可以重新下载的应用缓存，例如网页缓存、广告缓存、插件和离线资源。
+# 应用会在需要时重新下载。自动清理中每天最多执行一次。
 deep_cleaning=true
 
-// 用引擎执行黑名单和 MT 名单（先预演、逐条过保护规则，再删除）
+# 用引擎执行黑名单和 MT 名单：每条规则先展开，逐条通过保护检查后再删除。
+# 设为 false 则改用旧版程序，旧版程序直接按名单删除，不读取白名单。
 engine_lists=true
 
-// 熄屏 10 分钟后自动清理（两次至少间隔 6 小时）
+# 熄屏自动清理。手机熄屏 10 分钟后执行一次，两次至少间隔 6 小时。
 screen_off_cleaning=true
 
-// 可用空间低于这个百分比时自动清理（0 表示关闭）
+# 可用空间低于这个百分比时执行一次自动清理，两次至少间隔 1 小时。0 表示关闭。
 low_storage_percent=10
 EOF_MAINCONF
         chmod 644 "$init_tmp" 2>/dev/null

@@ -1,39 +1,22 @@
-# Source package notes
+# 模块包说明
 
-Installable module baseline: **AutoPurge Pro v5.1.0 (versionCode 5006)**.
+本目录的内容会被打包为模块 ZIP。当前基线：**AutoPurge Pro v5.1.0 (versionCode 5006)**。
 
-- Module identity: `Clear_Rubbish`
-- Shell control, scheduled tasks and compatibility workers: `bin/`
-- Native scanner source and ARM64 runtime binary: `engine/`
-- Web interface: `webroot/`
-- Installer and lifecycle scripts: `install.sh`, `service.sh`, `uninstall.sh`
-- Module metadata: `module.prop`
+## 目录
 
-The scheduled APK cleanup option is part of this baseline. It is controlled by `apk_cleaning` and limited to the configured shared-storage download directory. Do not remove its installer, configuration, UI or worker path.
+| 路径 | 内容 |
+| --- | --- |
+| `module.prop` | 模块 ID、版本、版本码和更新检查地址 |
+| `install.sh`、`service.sh`、`uninstall.sh`、`action.sh`、`Main.sh` | 安装、开机启动、卸载、管理器里的操作按钮和定时任务入口 |
+| `bin/` | 控制脚本、定时调度、自动触发脚本，以及没有源码的旧版程序 |
+| `engine/` | 引擎程序、引擎源码、系统垃圾规则表和深度清理规则库 |
+| `webroot/` | 模块的 WebUI |
+| `Configuration_File/` | 首次安装时复制到配置目录的模板 |
+| `lib/`、`Service_Config/` | 旧版程序需要的库和启动脚本 |
+| `LICENSE`、`COPYRIGHT.txt` | 许可条款和版权说明 |
 
-The native scanner binary is rebuilt from `autopurge_scan.c` by CI with the pinned Android NDK. Do not remove runtime binaries or libraries merely because they are compiled artifacts: some are required by the installed module. Historical ZIP archives are not source dependencies and are kept out of the repository root.
+## 构建与打包
 
-v5.0.2 adds MT rule migration/filtering so legacy `MT.conf` entries cannot delete
-`/data/media/0/.transforms` or broad hidden files under Downloads/Pictures.
-
-v5.0.3 adds the PolyForm Noncommercial License 1.0.0 (`LICENSE`) and updates the
-bundled copyright/license notice; cleanup behavior is unchanged.
-
-v5.0.4 fixes a script-injection vector in the residue list of the WebUI, stores cleanup
-results in exclusively created temporary files, enforces package-name whitelist entries
-in the native executor, and adds rule-list protection: MT rules that point at user data
-directories, rules under whitelisted paths, and blacklist rules that target system
-directories or the shared-storage root are removed from the user's lists at upgrade time
-and logged to `Clear.log`. See the root `CHANGELOG.md` for details.
-
-v5.0.4-ui redesigns the WebUI: larger type, grouped cards, translucent bars and motion effects
-that live in `ui-effects.js`. Cleanup behavior is identical to v5.0.4; the version code is 5005.
-
-v5.1.0 adds tiered cleaning: a one-tap action, a deep tier driven by the rule library in
-`engine/rules/deep_paths.conf`, and a special tier for chat media that the user selects per
-category. The engine now executes the blacklist and MT lists (`engine_lists=true` by default),
-scans private data directories for uninstalled-app leftovers, sizes app caches with a per-app
-budget, and reports freed bytes per category. The scheduler script lives in `bin/` and is no
-longer executed from shared storage. `bin/MTClear` is an entry script that routes the MT
-foreground trigger through the engine; the previous binary is kept as `bin/MTClear.legacy` for
-`engine_lists=false`.
+- 引擎程序 `engine/autopurge_scan` 由 CI 使用固定版本的 Android NDK 从 `engine/autopurge_scan.c` 重新构建，不能换成其它编译环境的产物。
+- `bin/` 里的 `MainControl`、`SmartClear`、`LogClear`、`TimingClear` 和 `MTClear.legacy` 没有源码，不能删除。它们的使用方式见仓库的 `docs/REPOSITORY_STRUCTURE.md`。
+- 完整的版本改动记录见仓库根目录的 `CHANGELOG.md`。

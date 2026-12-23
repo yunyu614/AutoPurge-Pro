@@ -1,19 +1,40 @@
 /*
- * autopurge_scan — AutoPurge Pro 独立扫描引擎
+ * autopurge_scan — AutoPurge Pro 的扫描与清理引擎
  *
- * 设计原则（与 v2 的最大区别）：
- *   1. 只读。这里没有任何删除调用，扫描结果只是候选，删除由执行器另行决策。
- *   2. 不依赖 WebUI / 前台进程，可被 Shell、cron、调试终端直接调用。
- *   3. 输出单一 JSON 文档到 stdout，错误写 stderr，退出码区分失败类型。
- *   4. 应用清单来自 /data/system/packages.list（root 可读，比 pm 命令可靠），
- *      解析失败时明确报错，不假装"识别完整"。
+ * 职责：
+ *   1. 扫描：找出可清理的内容并统计大小，输出 JSON。扫描本身不删除任何文件。
+ *   2. 复核与删除：每一条要删除的路径都重新匹配规则，并通过保护检查、
+ *      白名单和运行状态判断，然后使用不跟随符号链接的方式删除。
+ *   3. 汇报：按类别统计实际删除的字节数和文件数。
+ *
+ * 约定：
+ *   - 不依赖 WebUI，可以被控制脚本、定时任务或终端直接调用。
+ *   - 输出一份 JSON 文档到 stdout，错误信息写 stderr，退出码区分失败的类型。
+ *   - 应用清单来自 /data/system/packages.list。读取失败时会报错，不假装识别完整。
  *
  * 用法：
- *   autopurge_scan apps                应用清单
- *   autopurge_scan cache [--min SIZE]  各应用缓存占用
- *   autopurge_scan dir <PATH>          单目录递归统计
- *   autopurge_scan corpse              卸载残留候选
+ *   autopurge_scan apps                     已安装的应用
+ *   autopurge_scan cache [--min N] [--limit N] [--offset N] [--skip-running]
+ *                                           各应用的缓存占用
+ *   autopurge_scan appsize [--limit N]      各应用的总占用
+ *   autopurge_scan system [--rules F]       系统垃圾（规则表驱动）
+ *   autopurge_scan corpse                   卸载残留的候选
+ *   autopurge_scan deep [--tier T] [--category C]
+ *                                           按规则库扫描深度清理和专项清理的候选
+ *   autopurge_scan storage [ROOT]           共享存储的空间分析
+ *   autopurge_scan duplicates [ROOT]        重复文件（只读）
+ *   autopurge_scan apk [ROOT]               安装包（只读）
+ *   autopurge_scan clean [--apply] [--tier T]
+ *                                           从标准输入读取路径，复核后清理；默认只预演
+ *   autopurge_scan runclean [--apply] [--tier T]
+ *                                           一键清理：扫描、复核、删除，并按类别汇总
+ *   autopurge_scan lists --list F --category C [--apply]
+ *                                           预演或执行黑名单、MT 名单
+ *   autopurge_scan dir <PATH>               单个目录的大小
+ *   autopurge_scan brand                    设备品牌与系统版本
  *   autopurge_scan version
+ *
+ * 档位 T 可以是 basic、deep、special、list 或它们的逗号组合。
  */
 
 #define _GNU_SOURCE

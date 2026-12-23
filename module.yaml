@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: Clear_Rubbish
 name: AutoPurge Pro
-summary: Android ARM64 Root 清理与存储管理模块，提供应用缓存、系统垃圾、定时 APK 清理、文件分析与受限手动清理。
+summary: Android ARM64 Root 清理与存储管理模块，提供一键清理、基础与深度分档清理、微信 QQ 专项清理、名单预览、定时与熄屏自动清理、存储分析和 WebUI 管理。
 description: MODULE_DESCRIPTION.md
 homepage: https://github.com/yunyu614/AutoPurge-Pro
 support: https://github.com/yunyu614/AutoPurge-Pro/issues

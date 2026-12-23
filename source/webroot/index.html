@@ -286,7 +286,7 @@
         <h3>卸载残留 <span class="count" id="corpseCount">0</span></h3>
         <button class="btn tiny" id="btnCleanCorpse" onclick="cleanCorpse()">清理选中</button>
       </div>
-      <div class="note">仅列出系统包清单中不存在的 Android/data 与 Android/obb 包名目录。勾选后需二次确认，清理目录内容；超大目录请谨慎处理。</div>
+      <div class="note">列出已经卸载的应用留下的目录，包括 Android/data、Android/obb、Android/media 和应用的私有数据目录。勾选并确认后，目录里的内容和目录本身都会被删除。</div>
       <div class="app-list" id="corpseList"><div class="empty">尚未扫描</div></div>
     </div>
   </section>
@@ -465,7 +465,7 @@
         <span class="fold-state" id="schedState">—</span>
       </summary>
       <div class="fold-body">
-        <div class="note">按每天固定时间执行一次自动清理。需要先打开总开关与「定时清理」。</div>
+        <div class="note">按下面设定的时间执行自动清理。需要先打开总开关与「定时清理」。</div>
         <div class="row-item">
           <div class="row-text"><h4>第一次</h4></div>
           <input class="input tiny-input" id="schedHour" type="number" min="0" max="23" value="0" />

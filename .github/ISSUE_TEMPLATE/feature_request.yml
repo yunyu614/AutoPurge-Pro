@@ -13,6 +13,7 @@ body:
     id: proposal
     attributes:
       label: 你期望的做法
+      description: 如果是希望清理某个应用或某类文件，请写出它的路径和大小，并说明你如何确认这些内容可以重新生成。
     validations:
       required: true
   - type: textarea

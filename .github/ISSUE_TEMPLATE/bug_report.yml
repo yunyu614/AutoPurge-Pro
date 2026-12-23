@@ -29,7 +29,7 @@ body:
     attributes:
       label: 模块版本
       description: 在 WebUI「我的」页面或 Root 管理器的模块列表中查看
-      placeholder: v5.0.4-ui
+      placeholder: v5.1.0
     validations:
       required: true
   - type: input
@@ -39,6 +39,11 @@ body:
       description: 机型、系统版本、Root 管理器及其版本
     validations:
       required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: 相关设置
+      description: 出问题的功能是手动清理还是自动清理；如果是自动清理，请写出首页里各个开关的状态。
   - type: textarea
     id: logs
     attributes:

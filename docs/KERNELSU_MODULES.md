@@ -1,43 +1,54 @@
-# KernelSU Modules 官方目录与自动更新
+# KernelSU Modules 发布流程
 
-模块 ID：`Clear_Rubbish`。AutoPurge Pro 已完成 KernelSU Modules 收录，后续版本通过不可变 GitHub Release 自动同步，无需重复提交首次审核。
+AutoPurge Pro 已收录在 KernelSU Modules，模块 ID 为 `Clear_Rubbish`。之后每个版本的发布都会自动同步到模块仓库，不需要再次提交审核。
 
-## 当前发布配置
+- 官方目录详情页：[AutoPurge Pro · KernelSU Modules](https://modules.kernelsu.org/zh-CN/modules/Clear_Rubbish/)
+- 更新检查地址：`https://modules.kernelsu.org/api/v1/modules/Clear_Rubbish/update.json`
 
-- 根目录 `module.yaml`：官方目录展示名称、简介、描述文档、兼容性与 Release ZIP 匹配规则。
-- `MODULE_DESCRIPTION.md`：官方模块详情页使用的描述。
-- `source/module.prop`：模块安装包内的 ID、版本、版本码和 `updateJson`。
-- `.github/workflows/validate.yml`：静态检查、Android NDK ARM64 扫描器构建、ZIP 打包和构建产物上传。
-- `.github/workflows/publish-release.yml`：标签触发发布；下载同一提交通过 CI 的 ZIP，复核后调用 KernelSU 官方 `module-release` action。
-- Release ZIP 资产命名由官方 action 生成：`Clear_Rubbish-<versionCode>-<version>.zip`。
+## 仓库里的相关文件
 
-## 每次发布流程
+| 文件 | 作用 |
+| --- | --- |
+| `module.yaml` | 官方目录使用的名称、简介、描述文档、标签和兼容性 |
+| `MODULE_DESCRIPTION.md` | 官方目录详情页显示的描述，由 `module.yaml` 引用 |
+| `source/module.prop` | 安装包内的模块 ID、版本、版本码和更新检查地址 |
+| `.github/workflows/validate.yml` | 检查、构建和打包；其中包含官方的目录元数据校验和安装包检查 |
+| `.github/workflows/publish-release.yml` | 由标签触发，发布不可变的 GitHub Release |
+| `tests/ksu_package_check.py` | 按模块仓库的规则检查安装包，在 CI 中对构建产物运行 |
 
-1. 更新 `source/module.prop` 中的 `version` 和严格递增的 `versionCode`（正式版不要使用 `-dev` 等预览后缀；`versionCode` 必须高于此前所有已接受版本，包括预发布版本，且不能复用已发布版本码）。
-2. 更新根目录 `CHANGELOG.md` 与 `MODULE_DESCRIPTION.md`（如功能描述有变化）。
-3. 将完成验证的提交推送到默认分支，等待 `Validate and Build AutoPurge Pro` 的静态检查与构建任务全部成功。
-   发布工作流在推送 tag 后也会先等待该提交的验证成功，最长 30 分钟；仍然建议确认验证通过后再推送 tag。
-4. 确认构建产物属于该提交，且 ZIP 根目录直接包含 `module.prop`。
-5. 创建与 `module.prop` 的 `version` 完全一致的标签，例如 `v5.0.4-ui`。
-6. `publish-release.yml` 自动定位该提交的成功 CI 构建，下载对应 ZIP，检查 ZIP 完整性、模块 ID、版本和 versionCode，然后调用 KernelSU 官方 action 创建草稿、上传唯一模块 ZIP，最后发布为不可变 Release。
-7. 模块已通过首次审核后，KernelSU Modules 会自动接收新的不可变 Release。通常数分钟内完成同步，最迟约 15 分钟兜底同步。
+## 模块仓库的规则
 
-构建产物保留 90 天。发布必须使用与标签提交完全匹配的成功构建产物；若找不到产物、版本不匹配或 ZIP 校验失败，发布工作流会停止，不会发布不完整版本。
+发布前请确认满足下面的要求。完整的说明见 [KernelSU Modules 的检查说明](https://developers.kernelsu.org/docs/checks)和[模块开发指南](https://kernelsu.org/guide/module.html)。
 
-## 官方目录与更新 JSON
+### 安装包
 
-模块包中的 `updateJson` 指向：
+- `module.prop` 位于 ZIP 的根目录，使用 `key=value` 的形式，每个键只出现一次，包含 `id`、`name`、`version`、`versionCode`、`author` 和 `description`。
+- `versionCode` 是十进制整数，范围是 1 到 2147483647。
+- 模块 ID 符合 `^[a-zA-Z][a-zA-Z0-9._-]+$`，与 `module.yaml` 中的 `id` 一致。
+- ZIP 不超过 100 MiB，条目不超过 20000 个，压缩比不超过 200，只使用常见压缩方法，条目路径不含有 `..`、不以 `/` 开头、不使用反斜杠。
+- 模块脚本从自身位置推导模块目录，不写死安装路径。
 
-`https://modules.kernelsu.org/api/v1/modules/Clear_Rubbish/update.json`
+### 发布
 
-官方目录详情页：
+- Release 必须已发布，并且是不可变的。需要在仓库的设置里打开「Enable release immutability」。
+- 一个 Release 里只能有一个模块 ZIP。`module.yaml` 的 `release.assetPattern` 决定哪个文件是模块 ZIP，这里是 `Clear_Rubbish-*.zip`。
+- 新版本的 `versionCode` 必须高于此前所有已发布的版本。
+- 已发布的 Release 不能修改。如果发布的内容有问题，只能提高 `versionCode` 后发布新的版本。
+- 修改 `module.yaml` 或 `MODULE_DESCRIPTION.md` 后，模块仓库会自动更新详情页；这两个文件同样要符合规则。
 
-- [AutoPurge Pro · KernelSU Modules](https://modules.kernelsu.org/zh-CN/modules/Clear_Rubbish/)
+## 发布步骤
 
-## 不可变发布规则
+1. 更新 `source/module.prop` 中的 `version` 和 `versionCode`。`versionCode` 必须高于此前所有已发布的版本，包括预发布版本。
+2. 更新 `CHANGELOG.md`。功能描述有变化时，同时更新 `MODULE_DESCRIPTION.md`。
+3. 把通过验证的提交推送到默认分支，等待 CI 的检查和构建全部成功。
+4. 创建与 `version` 完全一致的标签，例如 `v5.1.0`，并推送标签。
+5. 发布工作流会等待该提交的 CI 成功，下载它构建的安装包，检查安装包的完整性、模块 ID、版本和版本码，然后创建 Release、上传安装包并发布。任何一步失败都不会发布。
+6. 发布后，模块仓库会自动同步新的 Release，并在对应的提交上给出检查结果。通常几分钟内完成，最迟约 15 分钟。
 
-- 不要覆盖、移动或重复使用已发布的不可变 Release 标签。
-- `versionCode` 必须高于此前已被 KernelSU Modules 接受的最高版本码。
-- 若发布包有错误，修复后必须递增 `versionCode` 并发布新版本；已发布资产不能替换。
-- 官方目录的结构校验和 SHA-256 校验不等于代码安全审计，也不代表所有设备已完成真机测试。
-- 每个可收录 Release 必须是已发布、不可变，并且恰好有一个符合 `assetPattern` 的模块 ZIP。
+发布工作流最多等待 30 分钟。如果 CI 没有成功，或者推送标签的提交还没有被 CI 构建，工作流会停止，不会发布不完整的版本。构建产物保留 90 天。
+
+## v5.1.0 的发布记录
+
+- 标签 `v5.1.0` 指向合并了功能分支之后的提交。
+- Release 中只有一个安装包：`Clear_Rubbish-5006-v5.1.0.zip`。
+- 模块仓库的检查结果为通过，v5.1.0（5006）已成为稳定版本，管理器的更新检查已能获取到新版本。
