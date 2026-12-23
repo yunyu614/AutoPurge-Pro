@@ -642,12 +642,17 @@ EOF_STATS
 # 统计不再依赖 df 差值：那个数值会把其它应用的活动也算进来。
 
 engine_tiers() {
-    # 按配置决定一键清理处理到哪一档
-    if [ "$(get_conf_val deep_cleaning "$MAIN_CONF" "true")" = "true" ]; then
-        printf 'basic,deep'
-    else
-        printf 'basic'
+    # 一键清理处理到哪一档。$1=auto 表示定时任务：深度清理每天最多自动执行一次，
+    # 否则应用就要反复重新下载被清掉的资源。手动清理不受这个限制。
+    local deep today last
+    deep=$(get_conf_val deep_cleaning "$MAIN_CONF" "true")
+    [ "$deep" = "true" ] || { printf 'basic'; return 0; }
+    if [ "${1:-}" = "auto" ]; then
+        today=$(date '+%Y-%m-%d')
+        last=$(cat "$CONFIG_DIR/Last_deep_run" 2>/dev/null | tr -d ' \r\n')
+        [ "$last" = "$today" ] && { printf 'basic'; return 0; }
     fi
+    printf 'basic,deep'
 }
 
 json_num() {
@@ -714,15 +719,21 @@ cat_stats_json() {
 }
 
 engine_runclean() {
-    # $1=apply 时真正清理，否则只统计可清理的大小
-    local flag=""
+    # $1=apply 时真正清理，否则只统计可清理的大小；$2=auto 表示来自定时任务。
+    local flag="" tiers rc
     [ "$1" = "apply" ] && flag="--apply"
     if [ ! -x "$ENGINE" ]; then
         echo '{"ok":false,"error":"engine_missing"}'
         return 1
     fi
-    "$ENGINE" runclean $flag --tier "$(engine_tiers)" --deep-rules "$DEEP_RULES" \
+    tiers=$(engine_tiers "${2:-}")
+    "$ENGINE" runclean $flag --tier "$tiers" --deep-rules "$DEEP_RULES" \
         --rules "$MODDIR/engine/rules/system_paths.conf" --whitelist "$WHITELIST"
+    rc=$?
+    if [ "$1" = "apply" ] && [ $rc -eq 0 ] && [ "$tiers" = "basic,deep" ]; then
+        date '+%Y-%m-%d' > "$CONFIG_DIR/Last_deep_run" 2>/dev/null
+    fi
+    return $rc
 }
 
 engine_lists() {
@@ -952,7 +963,11 @@ do_cleanup() {
             fi
         fi
         # 应用缓存、系统垃圾和深度规则库由引擎一并处理
-        result=$(engine_runclean apply) && engine_accumulate "$result" "引擎清理"
+        if [ "$mode" = "auto" ]; then
+            result=$(engine_runclean apply auto) && engine_accumulate "$result" "引擎清理"
+        else
+            result=$(engine_runclean apply) && engine_accumulate "$result" "引擎清理"
+        fi
         printf '%s\n' "$result" > "$CLEAN_SUMMARY" 2>/dev/null
     fi
 

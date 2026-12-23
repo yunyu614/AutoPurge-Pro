@@ -3193,6 +3193,19 @@ static int resolve_user_media_root(int user_id, char *resolved, size_t cap) {
     return 0;
 }
 
+/* 应用占用排行要读完整个应用目录，条目远多于缓存扫描，单独给它更宽的预算。 */
+#define APPSIZE_ENTRY_BUDGET 3000000L
+#define APPSIZE_TIME_BUDGET_SECONDS 60
+
+static int appsize_budget_exhausted(void) {
+    if (g_tree_entries >= APPSIZE_ENTRY_BUDGET ||
+        (g_tree_started && time(NULL) - g_tree_started >= APPSIZE_TIME_BUDGET_SECONDS)) {
+        g_tree_truncated = 1;
+        return 1;
+    }
+    return 0;
+}
+
 static int cmd_appsize(int limit) {
     tree_budget_reset();
     g_err_count = 0;
@@ -3205,7 +3218,9 @@ static int cmd_appsize(int limit) {
         App *a = &g_apps[i];
         char p2[PATH_LEN], p3[PATH_LEN], media_root[PATH_LEN];
         int android_user = a->uid >= 100000 ? a->uid / 100000 : 0;
-        int data_len = snprintf(p2, sizeof(p2), "%.470s", a->data_dir);
+        int data_len;
+        if (appsize_budget_exhausted()) break;
+        data_len = snprintf(p2, sizeof(p2), "%.470s", a->data_dir);
         if (data_len < 0 || (size_t)data_len >= sizeof(p2)) {
             g_err_count++;
             continue;
@@ -3417,7 +3432,7 @@ int main(int argc, char **argv) {
         return cmd_lists(apply, files, cats, n, wl, limit > 0 ? limit : 500);
     }
     if (!strcmp(c, "runclean")) {
-        int apply = 0, skip_running = 1;
+        int apply = 0, skip_running = 0;
         const char *wl = NULL, *dr = DEEP_RULES_DEFAULT, *rf = DEFAULT_RULES, *t = NULL;
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--apply")) apply = 1;
@@ -3425,7 +3440,7 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--rules") && i + 1 < argc) rf = argv[++i];
             else if (!strcmp(argv[i], "--deep-rules") && i + 1 < argc) dr = argv[++i];
             else if (!strcmp(argv[i], "--tier") && i + 1 < argc) t = argv[++i];
-            else if (!strcmp(argv[i], "--include-running")) skip_running = 0;
+            else if (!strcmp(argv[i], "--skip-running")) skip_running = 1;
         }
         int tiers = TIER_BASIC;
         if (t) {
