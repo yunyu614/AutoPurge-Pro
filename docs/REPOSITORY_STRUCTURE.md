@@ -13,13 +13,16 @@
 | `source/service.sh` | 开机生命周期入口 | 只等待系统就绪并调用统一控制入口 |
 | `source/uninstall.sh` | 卸载时停止本模块任务 | 只处理模块拥有的进程与锁，保留用户配置和历史 |
 | `source/bin/autopurge_ctl.sh` | Shell 控制层、配置、任务编排、兼容清理 | 作为现有统一命令入口，包含 APK 定时清理与旧清理程序调用；后续按配置/调度/任务/兼容清理职责拆分 |
+| `source/bin/Timing_Settings.sh` | 定时调度入口（每天固定时间或按间隔） | 随模块安装，只从模块目录执行；模块目录按脚本位置推导，不写死路径 |
 | `source/bin/interval_daemon.sh` | 间隔调度守护 | 与每日 crond 调度共用同一清理入口，不能产生第二套删除逻辑 |
 | `source/engine/autopurge_scan.c` | C 扫描与安全执行实现 | 扫描发现与删除执行分离；安全校验必须留在执行端 |
-| `source/engine/rules/` | 系统垃圾规则数据 | 规则是数据，不在 WebUI 或 Shell 中复制维护 |
+| `source/engine/rules/` | 系统垃圾规则表与深度清理规则库（`deep_paths.conf`） | 规则是数据，不在 WebUI 或 Shell 中复制维护 |
 | `source/webroot/` | WebUI 页面、交互与样式 | 页面只负责展示、选择和调用控制接口，不直接执行文件删除 |
 | `source/Configuration_File/` | 首次安装时复制到用户配置目录的模板 | 仅作为默认模板；运行期配置以共享配置目录为准 |
 | `source/lib/` | Android 运行时依赖库 | 仅保留经依赖审计确认的运行必需库 |
-| `source/bin/LogClear`、`MTClear` 等 | 历史原生组件 | 暂按兼容层管理；未完成替代与真机回归前禁止直接删除 |
+| `source/bin/MTClear` | MT 名单执行入口脚本 | 默认交给引擎执行；`engine_lists=false` 时调用 `MTClear.legacy` |
+| `source/bin/LogClear`、`MTClear.legacy`、`TimingClear` 等 | 历史原生组件 | 暂按兼容层管理；未完成替代与真机回归前禁止直接删除 |
+| `tests/` | 引擎行为测试 | `engine_tests.sh` 在 CI 和容器中运行；`device_engine_test.sh` 只在真机的沙箱目录里运行 |
 
 ## 已确认的架构债务
 
@@ -31,7 +34,7 @@
 
 C 引擎负责应用缓存、系统规则、卸载残留、存储分析、重复文件和 APK 等新扫描/执行路径；旧的 `TimingClear`、`MTClear` 仍参与历史黑名单/MT 清理流程，`MainControl`、`SmartClear`、`LogClear` 仍由服务编排启动。
 
-这些 ELF 文件目前没有可在仓库中独立重建的对应源码。它们不能仅凭“旧版本遗留”标签删除。迁移前必须：
+从 v5.1.0 起，黑名单和 MT 名单默认由引擎执行（`engine_lists=true`），`TimingClear` 和 `MTClear.legacy` 只在用户切回旧方式时才会运行。这些 ELF 文件目前没有可在仓库中独立重建的对应源码。它们不能仅凭“旧版本遗留”标签删除。迁移前必须：
 - 确认其功能、配置格式、输入输出和运行时依赖；
 - 为替代实现补齐行为测试；
 - 确保升级保留现有用户配置；
