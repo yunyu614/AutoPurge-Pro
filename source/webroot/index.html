@@ -23,7 +23,7 @@
       } catch (_) { document.documentElement.dataset.theme = 'light'; }
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=5005" />
+  <link rel="stylesheet" href="style.css?v=5006" />
 </head>
 <body>
 
@@ -32,7 +32,7 @@
     <span class="top-logo">AP</span>
     <div class="top-brand-text">
       <span class="top-name">AutoPurge Pro</span>
-      <span class="top-ver" id="topVersion">v5.0.4-ui</span>
+      <span class="top-ver" id="topVersion">v5.1.0</span>
     </div>
   </div>
   <div class="top-status" id="topStatus"><i class="dot"></i><span>连接中</span></div>
@@ -54,33 +54,52 @@
   <section id="page-overview" class="page active">
     <div class="hero">
       <div class="hero-line">
-        <h2 id="ovTitle">模块运行中</h2>
-        <button class="btn primary" id="ovCleanBtn" onclick="triggerCleanup('all','ovCleanBtn')">立即清理</button>
+      <h2 id="ovTitle">模块运行中</h2>
+      <button class="btn primary" id="ovCleanBtn" onclick="triggerCleanup('manual')">立即清理</button>
+    </div>
+    <div class="daemon-strip">
+      <span class="chip" id="chipMain"><i class="dot"></i>主控守护</span>
+      <span class="chip" id="chipCron"><i class="dot"></i>定时器</span>
+      <span class="chip" id="chipSmart"><i class="dot"></i>MT 监测</span>
+      <span class="chip" id="chipLog"><i class="dot"></i>日志守护</span>
+    </div>
+  </div>
+
+    <!-- 一键清理：先预演可清理的大小（run_clean 只统计不删除），确认后再执行 -->
+    <div class="panel onetap-card">
+      <div class="panel-head">
+        <h3>一键清理</h3>
+        <button class="btn tiny" id="otRefreshBtn" onclick="loadOneTapPreview(true)">重新扫描</button>
       </div>
-      <div class="daemon-strip">
-        <span class="chip" id="chipMain"><i class="dot"></i>主控守护</span>
-        <span class="chip" id="chipCron"><i class="dot"></i>定时器</span>
-        <span class="chip" id="chipSmart"><i class="dot"></i>MT 监测</span>
-        <span class="chip" id="chipLog"><i class="dot"></i>日志守护</span>
+      <div class="onetap-total">
+        <div class="onetap-num">
+          <strong id="otTotal">—</strong>
+          <span>预计可清理</span>
+        </div>
+        <button class="btn primary" id="otCleanBtn" onclick="triggerCleanup('manual')" disabled>立即清理</button>
       </div>
+      <div class="onetap-list" id="otCats"><div class="empty">正在扫描可清理内容…</div></div>
+      <div class="scan-hint" id="otHint">预览只统计大小，不会删除任何文件</div>
+      <div class="onetap-result" id="otResult" hidden></div>
     </div>
 
-    <div class="metric-grid">
-      <div class="metric">
-        <span class="metric-label">累计清理文件</span>
-        <strong class="metric-value c-blue" id="ovFiles">0</strong>
-        <span class="metric-sub" id="ovLastFiles">上次 0</span>
+  <div class="metric-grid">
+    <div class="metric">
+      <span class="metric-label">累计清理文件</span>
+      <strong class="metric-value c-blue" id="ovFiles">0</strong>
+      <span class="metric-sub" id="ovLastFiles">上次 0</span>
       </div>
       <div class="metric">
         <span class="metric-label">累计清理目录</span>
         <strong class="metric-value c-amber" id="ovDirs">0</strong>
         <span class="metric-sub" id="ovLastDirs">上次 0</span>
       </div>
-      <div class="metric">
-        <span class="metric-label">可用空间增加</span>
-        <strong class="metric-value c-green" id="ovFreed">0 B</strong>
-        <span class="metric-sub" id="ovRuns">执行 0 次</span>
-      </div>
+    <div class="metric">
+      <span class="metric-label">累计释放</span>
+      <strong class="metric-value c-green" id="ovFreed">0 B</strong>
+      <span class="metric-sub" id="ovLastFreed">上次清理释放 0 B</span>
+      <span class="metric-sub" id="ovRuns">执行 0 次</span>
+    </div>
       <div class="metric">
         <span class="metric-label">最近清理</span>
         <strong class="metric-value thin" id="ovLastTime">—</strong>
@@ -112,7 +131,7 @@
     <details class="panel fold" id="foldTasks">
       <summary>
         <h3>各项清理任务</h3>
-        <span class="fold-state" id="taskState">6 项</span>
+        <span class="fold-state" id="taskState">8 项</span>
       </summary>
       <div class="fold-body">
         <div class="note">总开关关闭时，这些任务都不会自动执行；手动清理不受影响。</div>
@@ -139,6 +158,14 @@
         <div class="row-item">
           <div class="row-text"><h4>定时清理</h4><p>按设置页的计划时间执行</p></div>
           <label class="switch"><input type="checkbox" id="swTimed" onchange="toggleSwitch('timed_cleaning', this.checked)" /><span></span></label>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>深度清理</h4><p>清理可重新下载的应用缓存，应用会按需重新下载</p></div>
+          <label class="switch"><input type="checkbox" id="swDeep" onchange="toggleSwitch('deep_cleaning', this.checked)" /><span></span></label>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>用引擎执行名单</h4><p>先预演黑名单和 MT 名单，逐条通过保护规则后再删除</p></div>
+          <label class="switch"><input type="checkbox" id="swEngineLists" onchange="toggleSwitch('engine_lists', this.checked)" /><span></span></label>
         </div>
         <div class="btn-row" style="margin-top:10px">
           <button class="btn" onclick="applyServices()">应用并启动服务</button>
@@ -176,6 +203,7 @@
       <div class="filter-row">
         <input class="input" id="cacheFilter" placeholder="搜索应用名或包名" oninput="onFilterInput()" />
       </div>
+      <div class="scan-hint left" id="cacheHint"></div>
       <div class="app-list" id="appList"><div class="empty">尚未扫描</div></div>
       <div class="btn-row" id="moreRow" hidden>
         <button class="btn" id="btnMore" onclick="loadMoreCache()">加载更多</button>
@@ -183,6 +211,45 @@
       <div class="panel-foot">
         <span class="foot-sum" id="selSummary">未选择</span>
         <button class="btn primary" id="btnCleanSel" onclick="cleanSelected()">清理选中</button>
+      </div>
+    </div>
+
+    <!-- 深度清理：可重新下载或重新生成的缓存，勾选并确认后才清理 -->
+    <div class="panel">
+      <div class="panel-head">
+        <h3>深度清理 <span class="count" id="deepCount">0</span></h3>
+        <button class="btn tiny primary" id="btnDeepScan" onclick="scanDeep()">扫描可清理缓存</button>
+      </div>
+      <div class="banner warn" id="deepOffBanner" hidden>
+        <div class="banner-body">
+          <strong>“深度清理”开关未开启</strong>
+          <p>在这里手动清理不受影响。开启后，一键清理和定时清理才会自动处理这些缓存。</p>
+        </div>
+        <div class="banner-actions">
+          <button class="btn tiny" id="btnEnableDeep" onclick="enableDeepCleaning()">开启</button>
+        </div>
+      </div>
+      <div class="note">列出可以重新下载或重新生成的内容：日志、崩溃报告、升级安装包、网页缓存、代码缓存、广告缓存、插件与离线资源。勾选并确认后才会清理，应用之后会按需重新下载。</div>
+      <div class="scan-hint" id="deepHint">尚未扫描</div>
+      <div class="app-list" id="deepList"><div class="empty">点“扫描可清理缓存”读取可重新生成的缓存</div></div>
+      <div class="panel-foot">
+        <span class="foot-sum" id="deepSelSummary">未选择</span>
+        <button class="btn primary" id="btnCleanDeep" onclick="cleanDeepSelected()" disabled>清理所选</button>
+      </div>
+    </div>
+
+    <!-- 专项清理：聊天媒体是用户数据，删除后无法在聊天中再查看；只由用户逐类勾选，不预选、不自动执行 -->
+    <div class="panel">
+      <div class="panel-head">
+        <h3>专项清理</h3>
+        <button class="btn tiny" id="btnSpecialScan" onclick="scanSpecial()">查看微信 / QQ 聊天媒体占用</button>
+      </div>
+      <div class="note note-danger">聊天图片、视频和文件删除后，在聊天中将无法再查看。</div>
+      <div class="scan-hint" id="specialHint">尚未扫描</div>
+      <div class="app-list" id="specialList"><div class="empty">点按钮查看占用；这里不会自动选择，也不会自动清理</div></div>
+      <div class="panel-foot">
+        <span class="foot-sum" id="specialSelSummary">未选择类别</span>
+        <button class="btn danger" id="btnCleanSpecial" onclick="cleanSpecialSelected()" disabled>清理所选类别</button>
       </div>
     </div>
 
@@ -249,9 +316,13 @@
     </div>
     <div class="panel">
       <div class="panel-head"><h3>重复文件识别</h3><button class="btn tiny" id="btnScanDuplicates" onclick="scanDuplicates()">扫描重复项</button></div>
-      <div class="note">只读查找共享存储中大于 1 MB 的重复文件。先按大小筛选，再计算哈希并逐字节核验；不自动删除，也不提供一键批量删除。</div>
+      <div class="note">查找共享存储中大于 1 MB 的重复文件。先按大小筛选，再计算哈希并逐字节核验；不会自动删除。每一组的第一份始终保留，只有其余文件可以勾选手动删除。删除不可撤销。</div>
       <div id="duplicateScanHint" class="scan-hint">尚未扫描</div>
       <div id="duplicateList" class="app-list"><div class="empty">尚未识别重复文件</div></div>
+      <div class="panel-foot">
+        <span class="foot-sum" id="dupSelSummary">未选择</span>
+        <button class="btn danger" id="btnDeleteDuplicates" onclick="deleteSelectedDuplicates()" disabled>删除所选重复文件</button>
+      </div>
     </div>
     <div class="panel apk-panel">
       <div class="panel-head"><h3>安装包扫描</h3><button class="btn tiny primary" id="btnScanApks" onclick="scanApks()">扫描安装包</button></div>
@@ -278,7 +349,7 @@
       <div class="mine-project-top">
         <div class="mine-mark">AP</div>
         <div class="mine-project-title"><h3>AutoPurge Pro</h3><p>Android Root 清理与空间管理</p></div>
-        <span class="mine-version" id="mineVersion">v5.0.4-ui</span>
+        <span class="mine-version" id="mineVersion">v5.1.0</span>
       </div>
       <div class="mine-project-meta">
         <div><span>项目作者</span><strong>liancan</strong></div>
@@ -334,6 +405,22 @@
           <span class="foot-sum" id="ruleCount">0 条</span>
           <button class="btn primary" onclick="saveRuleFile()">保存修改</button>
         </div>
+      </div>
+    </details>
+
+    <!-- 名单预览：scan lists 只预演，不删除 -->
+    <details class="panel fold">
+      <summary>
+        <h3>名单预览</h3>
+        <span class="fold-state" id="listPreviewState">未预览</span>
+      </summary>
+      <div class="fold-body">
+        <div class="note">预演黑名单和 MT 名单会删除什么：只统计大小，不删除任何文件，被保护规则拦下的条目会标出原因。预览按引擎的执行方式逐条校验；关闭“用引擎执行名单”后名单由旧版组件直接执行，结果可能与预览不同。</div>
+        <div class="btn-row">
+          <button class="btn primary" id="btnListPreview" onclick="loadListPreview()">名单预览</button>
+        </div>
+        <div class="scan-hint left" id="listPreviewHint">点“名单预览”读取</div>
+        <div class="app-list" id="listPreviewList"><div class="empty">尚未预览</div></div>
       </div>
     </details>
   </section>
@@ -430,7 +517,7 @@
 
     <div class="panel">
       <div class="panel-head"><h3>关于</h3></div>
-      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.0.4-ui</span></div>
+      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.1.0</span></div>
       <div class="row-item"><div class="row-text"><h4>作者</h4></div><span class="val">liancan</span></div>
       <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener">GitHub ↗</a></div>
     </div>
@@ -470,7 +557,7 @@
 </nav>
 
 <div id="toastBox" class="toast">操作成功</div>
-<script src="app.js?v=5005"></script>
-<script src="ui-effects.js?v=5005"></script>
+<script src="app.js?v=5006"></script>
+<script src="ui-effects.js?v=5006"></script>
 </body>
 </html>

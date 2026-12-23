@@ -486,6 +486,72 @@ a { color: var(--accent-ink); }
 .master-text h3 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.2px; }
 .master-text p { margin: 4px 0 0; font-size: 14px; color: var(--text-2); }
 
+/* ---------- 一键清理（概览） ---------- */
+.onetap-card .panel-head { margin-bottom: 10px; }
+.onetap-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+.onetap-num { min-width: 0; }
+.onetap-num strong {
+  display: block;
+  background: linear-gradient(135deg, var(--accent-ink), var(--accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  font-size: 34px;
+  line-height: 1.15;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.8px;
+  overflow-wrap: anywhere;
+}
+.onetap-num span { display: block; margin-top: 2px; font-size: 13px; color: var(--text-2); }
+#otCleanBtn { flex: 0 0 auto; min-width: 132px; min-height: 54px; border-radius: 16px; font-size: 18px; }
+.onetap-list { display: flex; flex-direction: column; }
+.onetap-list .empty { padding: 14px 8px; }
+/* 类别明细行：名称在左，大小在右 */
+.ot-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+.ot-row:last-child { border-bottom: 0; }
+.ot-row span { min-width: 0; overflow-wrap: anywhere; }
+.ot-row strong { flex: 0 0 auto; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ot-note { margin-top: 8px; font-size: 13px; line-height: 1.5; color: var(--text-2); }
+.onetap-result {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--green-soft);
+}
+.onetap-result[hidden] { display: none; }
+.onetap-result .ot-note { color: var(--amber); }
+.ot-result-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.ot-result-head strong { font-size: 15px; }
+.ot-result-head span {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.5px;
+}
+
 /* ---------- Scan summary ---------- */
 .scan-hero {
   background: var(--card);
@@ -589,6 +655,20 @@ a { color: var(--accent-ink); }
   border-bottom: 2.5px solid #fff;
   transform: translate(-50%, -62%) rotate(-45deg);
 }
+/* 类别前的复选框：组内只选了一部分时显示横线 */
+.app-check input[type="checkbox"]:indeterminate { background: var(--accent); border-color: var(--accent); }
+.app-check input[type="checkbox"]:indeterminate::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 2.5px;
+  border: 0;
+  border-radius: 2px;
+  background: #fff;
+  transform: translate(-50%, -50%);
+}
 .app-check input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
 
 .file-lock {
@@ -642,6 +722,7 @@ a { color: var(--accent-ink); }
   color: var(--text);
 }
 .app-size.big { color: var(--amber); }
+.app-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
 .app-extra { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .app-extra small { font-size: 13px; color: var(--text-2); white-space: nowrap; }
 
@@ -663,6 +744,89 @@ a { color: var(--accent-ink); }
 .row-text h4 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .row-text p { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
 .row-item > strong { flex: 0 0 auto; font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---------- 分类分组（深度清理、专项清理） ---------- */
+.panel .banner { margin: 0 0 14px; }
+/* 不可撤销的提示：专项清理的聊天媒体 */
+.note-danger {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background: var(--red-soft);
+  color: var(--red);
+  font-weight: 600;
+}
+.scan-hint.left { text-align: left; }
+.scan-hint.left:empty { display: none; }
+.tag.run { color: var(--green); background: var(--green-soft); }
+.app-pkg .tag.run { padding: 0 7px; }
+
+.cat-group { border-bottom: 1px solid var(--line); }
+.cat-group:last-child { border-bottom: 0; }
+/* 标题行吸顶：列表滚动时，类别前的“全选”复选框始终可见 */
+.cat-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  margin: 0 -10px;
+  padding: 6px 14px 6px 10px;
+  border-radius: 14px;
+  background: var(--card);
+}
+.cat-group.picked .cat-head { background: var(--accent-soft); }
+/* 折叠箭头：展开时朝下，收起时朝右 */
+.cat-head::after {
+  content: "";
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  margin: -5px 2px 0 0;
+  border-right: 2px solid var(--text-3);
+  border-bottom: 2px solid var(--text-3);
+  transform: rotate(45deg);
+  transition: transform 0.2s ease;
+}
+.cat-group.closed .cat-head::after { transform: rotate(-45deg); margin-top: -2px; }
+.cat-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 48px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cat-toggle strong { max-width: 100%; font-size: 16px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.cat-toggle small { font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.cat-items .btn-row { margin: 4px 0 10px; }
+.cat-items .btn-row .btn { width: 100%; }
+
+/* 深度 / 专项的条目：路径单独占一行并完整显示，方便清理前核对 */
+.app-row.tier-row,
+.app-row.list-row { flex-wrap: wrap; }
+.tier-row .app-path,
+.list-row .app-path {
+  flex: 1 0 100%;
+  width: 100%;
+  margin-top: 2px;
+  padding-left: 40px; /* 与上面的应用名对齐：复选框 28px + 间距 12px */
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+  word-break: break-all;
+}
+.app-size small { display: block; font-size: 12px; font-weight: 500; color: var(--text-3); text-align: right; }
 
 /* Rows with a control on the right (tasks, settings, about) */
 .fold-body > .row-item,
@@ -859,7 +1023,27 @@ a { color: var(--accent-ink); }
   font-size: 14px;
   line-height: 1.45;
 }
-.rule-row span { flex: 1; min-width: 0; word-break: break-all; }
+.rule-row .rule-text { flex: 1; min-width: 0; word-break: break-all; }
+.rule-row .tag { flex: 0 0 auto; }
+
+/* 重复文件：每组一行，组内每个文件占一行；第一份显示“保留”，其余带复选框 */
+.dup-files { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.dup-file { display: flex; align-items: flex-start; gap: 8px; min-height: 30px; }
+.dup-file.locked .dup-path { color: var(--text-3); }
+.dup-slot { flex: 0 0 58px; display: flex; align-items: center; min-height: 30px; }
+.dup-slot .app-check { width: 24px; height: 24px; }
+.dup-slot .tag { white-space: nowrap; }
+.tag.dup-keep { color: var(--green); background: var(--green-soft); }
+.dup-path {
+  flex: 1;
+  min-width: 0;
+  padding-top: 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  word-break: break-all;
+}
 .rule-del {
   flex: 0 0 auto;
   display: grid;
