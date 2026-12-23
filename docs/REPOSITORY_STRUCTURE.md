@@ -13,6 +13,7 @@
 | `source/service.sh` | 开机生命周期入口 | 只等待系统就绪并调用统一控制入口 |
 | `source/uninstall.sh` | 卸载时停止本模块任务 | 只处理模块拥有的进程与锁，保留用户配置和历史 |
 | `source/bin/autopurge_ctl.sh` | Shell 控制层、配置、任务编排、兼容清理 | 作为现有统一命令入口，包含 APK 定时清理与旧清理程序调用；后续按配置/调度/任务/兼容清理职责拆分 |
+| `source/bin/auto_trigger.sh` | 熄屏与空间不足触发的守护 | 每分钟醒来一次；只调用统一的清理入口，不产生第二套删除逻辑 |
 | `source/bin/Timing_Settings.sh` | 定时调度入口（每天固定时间或按间隔） | 随模块安装，只从模块目录执行；模块目录按脚本位置推导，不写死路径 |
 | `source/bin/interval_daemon.sh` | 间隔调度守护 | 与每日 crond 调度共用同一清理入口，不能产生第二套删除逻辑 |
 | `source/engine/autopurge_scan.c` | C 扫描与安全执行实现 | 扫描发现与删除执行分离；安全校验必须留在执行端 |
