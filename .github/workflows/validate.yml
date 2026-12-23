@@ -143,7 +143,7 @@ jobs:
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           mkdir -p "$tmp/module/bin" "$tmp/config/名单配置" "$tmp/config/自定义定时设置"
-          printf 'master_switch=true\nblacklist_cleaning=false\nmt_cleaning=true\napk_cleaning=false\nmodule_residue_cleaning=false\n' > "$tmp/config/配置.conf"
+          printf 'master_switch=true\nblacklist_cleaning=false\nmt_cleaning=true\napk_cleaning=false\nmodule_residue_cleaning=false\nengine_lists=false\n' > "$tmp/config/配置.conf"
           printf 'storage_root=%s\ndownload=%s\n' "$tmp/storage" "$tmp/storage/Download" > "$tmp/config/FilePaths.conf"
           printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/TimingClear"
           cat > "$tmp/module/bin/MTClear" <<'SH'
@@ -250,6 +250,10 @@ jobs:
       - name: Compile native scanner on host for source validation
         run: cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
 
+      - name: Test deep-clean pipeline behavior (rules, guards, one-tap, lists)
+        shell: bash
+        run: sh tests/engine_tests.sh /tmp/autopurge_scan_check
+
       - name: Verify scanner errors use real line endings
         shell: bash
         run: |
@@ -329,14 +333,15 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
-          start = c.index("static int cmd_cache(")
+          start = c.index("static int scan_cache_entries(")
           end = c.index("static int cmd_dir(", start)
           cache = c[start:end]
           assert "resolve_user_media_root(android_user, media_root" in cache
           assert '"/storage/emulated/%d/Android/data/' not in cache
           assert '"/data/user_de/%d/' in cache
-          assert "media_status == 0 && is_dir(p3)" in cache
+          assert "media_status == 0 ? cache_size_one(p3" in cache
           assert "if (media_status == -1) g_err_count++;" in cache
+          assert "PER_APP_ENTRY_BUDGET" in cache, "each app needs its own scan budget"
           print("app-cache external paths use physical per-user media resolver")
           PY
 
@@ -397,7 +402,7 @@ jobs:
           assert 'open_dir_nofollow_path(path)' in helpers
           assert 'unlink_regular_file_nofollow(line, &freed)' in clean
           assert 'unlink(line)' not in clean
-          assert 'clear_dir_contents(line, &removed, &failed)' in clean
+          assert 'clear_dir_contents_age(line, cutoff, &removed, &kept, &failed)' in clean
           print("directory and regular-file cleanup use fd-relative no-follow traversal")
           PY
 
@@ -455,8 +460,10 @@ jobs:
           result = json.load(open(sys.argv[1], encoding="utf-8"))
           items = {item["path"]: item for item in result["items"]}
           assert items["/data/anr"]["cleanup_allowed"] is True, items
-          assert items["/data/log"]["cleanup_allowed"] is False, items
-          assert items["/data/system/dropbox"]["cleanup_allowed"] is False, items
+          # L1/L2 rules in the shipped table are cleanable, including the system log locations
+          # that the old hard-coded allowlist used to reject.
+          assert items["/data/log"]["cleanup_allowed"] is True, items
+          assert items["/data/system/dropbox"]["cleanup_allowed"] is True, items
           assert items["/data/miui/debug_log"]["cleanup_allowed"] is False, items
           PY
           echo /data/anr > "$whitelist"
@@ -780,7 +787,8 @@ jobs:
           install = Path("source/install.sh").read_text(encoding="utf-8")
           uninstall = Path("source/uninstall.sh").read_text(encoding="utf-8")
           interval = Path("source/bin/interval_daemon.sh").read_text(encoding="utf-8")
-          timing = Path("source/Configuration_File/自定义定时设置/Timing_Settings.sh").read_text(encoding="utf-8")
+          timing = Path("source/bin/Timing_Settings.sh").read_text(encoding="utf-8")
+          assert "/data/adb/modules/Clear_Rubbish" not in timing, "the scheduler must derive its module directory from the script path"
           ctl = Path("source/bin/autopurge_ctl.sh").read_text(encoding="utf-8")
           assert 'CONFIG_WAS_PRESENT=true' in install
           preserve = install.index('if [ "$CONFIG_WAS_PRESENT" = "false" ]; then')

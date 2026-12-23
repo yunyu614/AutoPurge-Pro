@@ -539,6 +539,19 @@ static int cmd_dir(const char *path) {
  */
 static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap);
 
+/* 目录名看起来像包名：只含字母、数字、下划线和点，并且至少有一个点。 */
+static int looks_like_package(const char *name) {
+    int dot = 0;
+    const char *p;
+    if (!name[0]) return 0;
+    for (p = name; *p; p++) {
+        if (*p == '.') dot = 1;
+        else if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                   (*p >= '0' && *p <= '9') || *p == '_')) return 0;
+    }
+    return dot;
+}
+
 static int cmd_corpse(void) {
     tree_budget_reset();
     g_err_count = 0;
@@ -553,15 +566,22 @@ static int cmd_corpse(void) {
             strerror(errno));
         return 1;
     }
-    char roots_buf[2][PATH_LEN];
+    char roots_buf[5][PATH_LEN];
+    static const char *kinds[5] = {"external_data", "external_data", "external_media", "private_data", "de_data"};
     int n0 = snprintf(roots_buf[0], sizeof(roots_buf[0]), "%s/Android/data", shared_root);
     int n1 = snprintf(roots_buf[1], sizeof(roots_buf[1]), "%s/Android/obb", shared_root);
+    int n2 = snprintf(roots_buf[2], sizeof(roots_buf[2]), "%s/Android/media", shared_root);
+    int n3 = snprintf(roots_buf[3], sizeof(roots_buf[3]), "/data/user/0");
+    int n4 = snprintf(roots_buf[4], sizeof(roots_buf[4]), "/data/user_de/0");
     if (n0 < 0 || (size_t)n0 >= sizeof(roots_buf[0]) ||
-        n1 < 0 || (size_t)n1 >= sizeof(roots_buf[1])) return 1;
-    const char *roots[2] = {roots_buf[0], roots_buf[1]};
+        n1 < 0 || (size_t)n1 >= sizeof(roots_buf[1]) ||
+        n2 < 0 || (size_t)n2 >= sizeof(roots_buf[2]) ||
+        n3 < 0 || (size_t)n3 >= sizeof(roots_buf[3]) ||
+        n4 < 0 || (size_t)n4 >= sizeof(roots_buf[4])) return 1;
+    const char *roots[5] = {roots_buf[0], roots_buf[1], roots_buf[2], roots_buf[3], roots_buf[4]};
     printf("{\"ok\":true,\"candidates\":[");
     int first = 1;
-    for (int r = 0; r < 2; r++) {
+    for (int r = 0; r < 5; r++) {
         DIR *d = opendir(roots[r]);
         if (!d) {
             /* 不存在属于正常情况；权限或 I/O 错误必须暴露，不能伪装成无残留。 */
@@ -573,6 +593,8 @@ static int cmd_corpse(void) {
             if (tree_budget_exhausted()) break;
             g_tree_entries++;
             if (e->d_name[0] == '.') continue;
+            /* 应用私有目录只收包名样式的条目，避免把系统自己建立的目录当成残留。 */
+            if (r >= 3 && !looks_like_package(e->d_name)) continue;
             if (find_app(e->d_name)) continue;   /* 应用还在，跳过 */
             char full[PATH_LEN];
             int written = snprintf(full, sizeof(full), "%s/%s", roots[r], e->d_name);
@@ -587,6 +609,7 @@ static int cmd_corpse(void) {
             first = 0;
             printf("{\"path\":");
             json_str(full);
+            printf(",\"kind\":\"%s\"", kinds[r]);
             /* 体积分级：大目录很可能是游戏预下载/资源包，删了要重新下载几十 GB，
                单独标 L4 并给出原因，前端默认不勾选。 */
             const char *risk = "L3";
@@ -598,6 +621,7 @@ static int cmd_corpse(void) {
                 risk = "L4";
                 note = "超过 512MB，可能是预加载内容，确认后再清理";
             }
+            if (r >= 3) note = "应用已卸载后留下的私有数据目录";
             printf(",\"size\":%llu,\"category\":\"uninstalled_leftover\",\"risk\":\"%s\",\"note\":",
                    (unsigned long long)sz, risk);
             json_str(note);
@@ -1173,9 +1197,10 @@ static int is_exact_shared_cache_path(const char *path) {
 }
 
 static int is_manual_corpse_path(const char *path) {
-    static const char *roots[] = {"/sdcard/Android/data/", "/sdcard/Android/obb/",
-        "/storage/emulated/0/Android/data/", "/storage/emulated/0/Android/obb/",
-        "/data/media/0/Android/data/", "/data/media/0/Android/obb/"};
+    static const char *roots[] = {"/sdcard/Android/data/", "/sdcard/Android/obb/", "/sdcard/Android/media/",
+        "/storage/emulated/0/Android/data/", "/storage/emulated/0/Android/obb/", "/storage/emulated/0/Android/media/",
+        "/data/media/0/Android/data/", "/data/media/0/Android/obb/", "/data/media/0/Android/media/",
+        "/data/user/0/", "/data/user_de/0/"};
     const char *pkg = NULL;
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
         size_t n = strlen(roots[i]);
@@ -2300,7 +2325,10 @@ static int clean_one(const char *line, int apply, uint64_t known_size, CleanResu
         uint64_t freed;
         if (S_ISDIR(st.st_mode)) {
             freed = clear_dir_contents_age(line, cutoff, &removed, &kept, &failed);
-            if (rule && rule->remove && failed == 0 && unlink_emptied_dir_nofollow(line) != 0) failed++;
+            /* 规则标明 remove，或这是已卸载应用的残留目录：清空后连目录本身一起删除。 */
+            if ((rule && rule->remove) || !strcmp(res->category, "leftover")) {
+                if (failed == 0 && kept == 0 && unlink_emptied_dir_nofollow(line) != 0) failed++;
+            }
         } else {
             freed = 0;
             if (unlink_regular_file_nofollow(line, &freed) != 0) { freed = 0; failed = 1; }
