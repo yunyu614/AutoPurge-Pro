@@ -239,6 +239,7 @@ set_permissions() {
     set_perm "$MODPATH/Main.sh" 0 0 0755
     set_perm "$MODPATH/bin/interval_daemon.sh" 0 0 0755
     set_perm "$MODPATH/bin/Timing_Settings.sh" 0 0 0755
+    set_perm "$MODPATH/bin/auto_trigger.sh" 0 0 0755
     set_perm "$MODPATH/action.sh" 0 0 0755
     set_perm "$MODPATH/service.sh" 0 0 0755
     set_perm "$MODPATH/uninstall.sh" 0 0 0755

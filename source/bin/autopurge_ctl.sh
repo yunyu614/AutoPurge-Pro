@@ -112,11 +112,14 @@ set_conf_val() {
     # $1=key $2=value $3=file；仅允许白名单键和值，临时文件替换避免半写入。
     local key="$1" value="$2" file="$3" tmp
     case "$key" in
-        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning|deep_cleaning|engine_lists)
+        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning|deep_cleaning|engine_lists|screen_off_cleaning)
             case "$value" in true|false) ;; *) return 1 ;; esac
             ;;
         log_purge_size)
             case "$value" in 512K|1M|2M|5M|10M) ;; *) return 1 ;; esac
+            ;;
+        low_storage_percent)
+            case "$value" in 0|5|10|15|20|30|40|50) ;; *) return 1 ;; esac
             ;;
         *) return 1 ;;
     esac
@@ -338,6 +341,10 @@ blacklist_rule_remove_reason() {
     normalize_storage_path "$rule"
     rule="${NORMALIZED_PATH%/}"
     rule_is_storage_root_wide "$rule" && { RULE_REASON="共享存储根目录"; return 0; }
+    # 根目录下以两个点开头的隐藏文件通配，范围过宽，界面也会拒绝保存这一条
+    case "$rule" in
+        /data/media/0/..*|/data/media/0/.*) RULE_REASON="过宽的隐藏文件通配"; return 0 ;;
+    esac
     case "$rule" in
         /system|/system/*|/vendor|/vendor/*|/product|/product/*|/odm|/odm/*|/oem|/oem/*|\
 /apex|/apex/*|/metadata|/metadata/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|\
@@ -574,6 +581,12 @@ deep_cleaning=true
 
 // 用引擎执行黑名单和 MT 名单（先预演、逐条过保护规则，再删除）
 engine_lists=true
+
+// 熄屏 10 分钟后自动清理（两次至少间隔 6 小时）
+screen_off_cleaning=true
+
+// 可用空间低于这个百分比时自动清理（0 表示关闭）
+low_storage_percent=10
 EOF_MAINCONF
         chmod 644 "$init_tmp" 2>/dev/null
         mv -f "$init_tmp" "$MAIN_CONF" || rm -f "$init_tmp"
@@ -583,9 +596,11 @@ EOF_MAINCONF
     fi
     # 升级后补齐新增的开关；已有配置不覆盖。
     local new_key
-    for new_key in deep_cleaning engine_lists; do
+    for new_key in deep_cleaning engine_lists screen_off_cleaning low_storage_percent; do
         if ! grep -qE "^[[:space:]]*$new_key[[:space:]]*=" "$MAIN_CONF" 2>/dev/null; then
-            set_conf_val "$new_key" true "$MAIN_CONF" || echo "$new_key=true" >> "$MAIN_CONF"
+            new_value=true
+            [ "$new_key" = "low_storage_percent" ] && new_value=10
+            set_conf_val "$new_key" "$new_value" "$MAIN_CONF" || echo "$new_key=$new_value" >> "$MAIN_CONF"
         fi
     done
 
@@ -1149,6 +1164,7 @@ apply_services() {
     logc=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
 
     if [ "$master" = "false" ]; then
+        AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
         pkill -f "$MODDIR/bin/MainControl" 2>/dev/null
         pkill -f "$MODDIR/bin/SmartClear" 2>/dev/null
         pkill -f "$MODDIR/bin/LogClear" 2>/dev/null
@@ -1178,6 +1194,14 @@ apply_services() {
             fi
         else
             pkill -f "$MODDIR/bin/LogClear" 2>/dev/null
+        fi
+        # 熄屏和空间不足触发的清理由一个每分钟醒一次的轻量守护负责
+        if [ "$(get_conf_val screen_off_cleaning "$MAIN_CONF" "true")" = "true" ] && [ -f "$MODDIR/bin/auto_trigger.sh" ]; then
+            if ! AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '"running":true'; then
+                AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" run </dev/null >/dev/null 2>&1 &
+            fi
+        else
+            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
         fi
     fi
     sync_module_prop
@@ -1292,6 +1316,9 @@ get_status_json() {
     blacklistc=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
     apk=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "true")
     deepc=$(get_conf_val "deep_cleaning" "$MAIN_CONF" "true")
+    screenoff=$(get_conf_val "screen_off_cleaning" "$MAIN_CONF" "true")
+    lowpct=$(get_conf_val "low_storage_percent" "$MAIN_CONF" "10")
+    case "$lowpct" in 0|5|10|15|20|30|40|50) ;; *) lowpct=10 ;; esac
     englists=$(get_conf_val "engine_lists" "$MAIN_CONF" "true")
 
     # 布尔值规范化，保证 JSON 合法
@@ -1305,6 +1332,7 @@ get_status_json() {
     blacklistc=$(norm_bool "$blacklistc" true)
     apk=$(norm_bool "$apk" true)
     deepc=$(norm_bool "$deepc" true)
+    screenoff=$(norm_bool "$screenoff" true)
     englists=$(norm_bool "$englists" true)
     case "$logsize" in 512K|1M|2M|5M|10M) ;; *) logsize=2M ;; esac
 
@@ -1344,7 +1372,7 @@ get_status_json() {
     last_run_dirs=$(stats_field "last_run_dirs" 0)
     last_clean_time=$(json_escape "$(stats_time_field "尚未执行")")
 
-    local pid_main pid_smart pid_log pid_cron pid_interval scheduler
+    local pid_main pid_smart pid_log pid_cron pid_interval scheduler trigger_last trigger_running
     daemons_scan
     pid_main=$DAEMON_MAIN
     pid_smart=$DAEMON_SMART
@@ -1355,6 +1383,14 @@ get_status_json() {
         scheduler=true
     else
         scheduler=false
+    fi
+
+    trigger_last=$(cat "$CONFIG_DIR/Last_auto_clean" 2>/dev/null | tr -d ' \r\n')
+    case "$trigger_last" in ''|*[!0-9]*) trigger_last=0 ;; esac
+    if [ -f "$MODDIR/auto_trigger.pid" ] && kill -0 "$(cat "$MODDIR/auto_trigger.pid" 2>/dev/null)" 2>/dev/null; then
+        trigger_running=true
+    else
+        trigger_running=false
     fi
 
     local s_mode s_interval s_unit s_next
@@ -1403,7 +1439,9 @@ get_status_json() {
     "blacklist_cleaning": $blacklistc,
     "apk_cleaning": $apk,
     "deep_cleaning": $deepc,
-    "engine_lists": $englists
+    "engine_lists": $englists,
+    "screen_off_cleaning": $screenoff,
+    "low_storage_percent": "$lowpct"
   },
   "schedule": {
     "mode": "$s_mode",
@@ -1440,7 +1478,9 @@ get_status_json() {
     "smart_clear": $pid_smart,
     "log_clear": $pid_log,
     "crond": $scheduler,
-    "interval": $pid_interval
+    "interval": $pid_interval,
+    "auto_trigger": $trigger_running,
+    "auto_trigger_last_epoch": $trigger_last
   },
   "storage": {
     "total_kb": $disk_total_kb,
@@ -1800,7 +1840,12 @@ case "$1" in
         get_status_json
         ;;
     clean)
+        # 直接执行清理（WebUI 后台任务、action.sh、定时入口）：状态写入文件，供 clean_status 查询
+        init_env
+        echo running > "$CLEAN_STATE" 2>/dev/null
         run_cleanup "${2:-manual}"
+        clean_rc=$?
+        echo "done:$clean_rc" > "$CLEAN_STATE" 2>/dev/null
         ;;
     start_clean)
         start_cleanup "$@"
