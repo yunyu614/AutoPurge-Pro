@@ -232,9 +232,11 @@ python3 - "$WORK/lists.json" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["dry_run"] is True, d
-paths = {i["path"] for i in d["items"]}
+paths = {i["path"] for i in d["items"] if i["status"] != "blocked"}
+blocked = {i["path"]: i["reason"] for i in d["items"] if i["status"] == "blocked"}
 assert "/data/user/0/com.autopurge.test/files/listcache" in paths, paths
-assert "/data/system/keep.txt" not in paths, paths
+assert "/data/system/keep.txt" in blocked and blocked["/data/system/keep.txt"] == "protected_path", blocked
+assert any(p.endswith("/files/databases/important.db") for p in blocked), blocked
 assert d["blocked"] >= 3, d
 print("lists dry-run: %d candidates, %d blocked by guards" % (len(paths), d["blocked"]))
 EOF

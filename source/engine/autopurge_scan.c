@@ -111,7 +111,7 @@ static int name_matchi(const char *pat, const char *name) {
     return *p == '\0';
 }
 
-#define DEEP_SEGS_MAX 12
+#define DEEP_SEGS_MAX 24
 #define DEEP_NAME_MAX 256
 
 /* 按斜杠切分路径，会修改传入的字符串；段数或长度超过上限时返回 -1。 */
@@ -975,9 +975,12 @@ static const char *g_protected_prefix[] = {
     "/data/dalvik-cache",
     "/data/data/com.tencent.mm/MicroMsg",
     "/data/user/0/com.tencent.mm/MicroMsg",
-    "/data/data/com.tencent.mobileqq",
-    "/data/user/0/com.tencent.mobileqq",
-    "/data/user/0/com.tencent.mm/MicroMsg",
+    /* QQ 只保护聊天数据库所在的目录。以前把整个 QQ 目录都列为保护范围，
+       结果 QQ 的 cache 目录在列表里显示为可清理，执行时却被拦截。 */
+    "/data/data/com.tencent.mobileqq/databases",
+    "/data/user/0/com.tencent.mobileqq/databases",
+    "/data/data/com.tencent.mobileqq/files/nt_databases",
+    "/data/user/0/com.tencent.mobileqq/files/nt_databases",
     "/data/media/0/DCIM",
     "/data/media/0/Pictures",
     "/data/media/0/Movies",
@@ -1088,12 +1091,23 @@ static void load_whitelist(const char *file) {
     fclose(f);
 }
 
+/* /data/data/<包名> 与 /data/user/0/<包名> 是同一个目录。比较前统一成 /data/user/0，
+ * 这样用户按任意一种写法填写的白名单都能生效。 */
+static void canon_app_path(const char *path, char *out, size_t cap) {
+    if (!strncmp(path, "/data/data/", 11) || !strcmp(path, "/data/data"))
+        snprintf(out, cap, "/data/user/0%s", path + 10);
+    else snprintf(out, cap, "%.1020s", path);
+}
+
 static int whitelist_path_match(const char *path) {
+    char canon[PATH_LEN * 2], wcanon[PATH_LEN * 2];
+    canon_app_path(path, canon, sizeof(canon));
     for (int i = 0; i < g_wl_path_count; i++) {
-        const char *w = g_wl_paths[i];
-        size_t l = strlen(w);
+        size_t l;
+        canon_app_path(g_wl_paths[i], wcanon, sizeof(wcanon));
+        l = strlen(wcanon);
         if (l == 0) continue;
-        if (strncmp(path, w, l) == 0) return 1;
+        if (strncmp(canon, wcanon, l) == 0) return 1;
     }
     return 0;
 }
@@ -1485,6 +1499,7 @@ typedef struct {
     int tier;
     int remove;
     int min_age_days;
+    int running_ok;         /* 1 = 应用运行时也可以清理（纯资源缓存，不涉及已加载的代码） */
     char category[40];
     char desc[128];
     char pkg[PKG_LEN];
@@ -1551,7 +1566,7 @@ static int tier_from_names(const char *names) {
 }
 
 static int deep_rule_add(int scope, const char *path, int tier, const char *category,
-                         const char *desc, const char *pkg, int min_age_days, int remove) {
+                         const char *desc, const char *pkg, int min_age_days, int remove, int running_ok) {
     DeepRule *r;
     char copy[PATH_LEN * 2];
     int i;
@@ -1571,6 +1586,7 @@ static int deep_rule_add(int scope, const char *path, int tier, const char *cate
     r->tier = tier;
     r->min_age_days = min_age_days;
     r->remove = remove;
+    r->running_ok = running_ok;
     snprintf(r->category, sizeof(r->category), "%.36s", category && *category ? category : "other");
     snprintf(r->desc, sizeof(r->desc), "%.120s", desc ? desc : "");
     if (pkg && *pkg) snprintf(r->pkg, sizeof(r->pkg), "%.150s", pkg);
@@ -1590,7 +1606,7 @@ static int deep_rules_load(const char *file) {
     }
     while (fgets(line, sizeof(line), f)) {
         char *p = line, *fields[5], *bar, *opt, *osave;
-        int nf = 0, scope = 0, tier = 0, age = 0, remove = 0, prefix = 3;
+        int nf = 0, scope = 0, tier = 0, age = 0, remove = 0, prefix = 3, running_ok = 0;
         char pkg[PKG_LEN] = "";
         lineno++;
         while (*p == ' ' || *p == '\t') p++;
@@ -1628,12 +1644,13 @@ static int deep_rules_load(const char *file) {
             for (opt = strtok_r(fields[4], ",", &osave); opt; opt = strtok_r(NULL, ",", &osave)) {
                 if (!strncmp(opt, "age=", 4)) age = atoi(opt + 4);
                 else if (!strcmp(opt, "remove")) remove = 1;
+                else if (!strcmp(opt, "running=ok")) running_ok = 1;
                 else if (!strncmp(opt, "pkg=", 4)) snprintf(pkg, sizeof(pkg), "%s", opt + 4);
             }
         }
         if (age < 0 || age > 3650) age = 0;
         if (deep_rule_add(scope, fields[0] + prefix, tier, fields[2], nf >= 4 ? fields[3] : "",
-                          pkg, age, remove) < 0)
+                          pkg, age, remove, running_ok) < 0)
             fprintf(stderr, "WARN deep rules line %d ignored\n", lineno);
         else added++;
     }
@@ -1926,7 +1943,7 @@ static void deep_expand_rule(int ri, const char *pkg, int uid, int seg, const ch
     last = (seg == r->nseg - 1);
     if (!strcmp(pat, "**")) {
         deep_expand_rule(ri, pkg, uid, seg + 1, base, depth);           /* ** 可以匹配零级 */
-        if (depth >= DEEP_STARSTAR_DEPTH) { g_deep_truncated = 1; return; }
+        if (depth >= DEEP_STARSTAR_DEPTH) return;      /* ** 最多向下 6 级，这是规则库的固定范围 */
         dl = dir_list(base);
         if (!dl || dl->failed) { if (seg > 0) g_deep_errors++; return; }
         for (i = 0; i < dl->n; i++) {
@@ -2034,34 +2051,35 @@ static void deep_finalize(int include_running, int compute_sizes) {
         n = split_path_scope(copy, &scope, pkg, sizeof(pkg), segs, &rootsegs);
         g = (n < 0) ? "protected_path" : deep_guard(it->path, scope, pkg, segs, n, rootsegs, r->tier != TIER_LIST);
         if (g) { it->blocked = 1; it->reason = g; continue; }
+        if (compute_sizes) {
+            if (deep_budget_exhausted()) { it->blocked = 1; it->reason = "scan_incomplete"; continue; }
+            if (it->is_dir) {
+                SizeInfo info;
+                if (size_path(it->path, cutoff, DEEP_ITEM_ENTRY_BUDGET, &info) != 0) {
+                    it->blocked = 1; it->reason = "unreadable"; continue;
+                }
+                it->bytes = info.bytes;
+                it->recent = info.recent;
+                it->entries = info.entries;
+                g_deep_entries += info.entries;
+                g_deep_errors += info.errors;
+                if (info.truncated) { it->blocked = 1; it->reason = "too_large"; }
+            } else {
+                struct stat st;
+                if (lstat(it->path, &st) != 0 || !S_ISREG(st.st_mode)) {
+                    it->blocked = 1; it->reason = "unreadable"; continue;
+                }
+                if (cutoff && st.st_mtime >= cutoff) it->recent = (uint64_t)st.st_size;
+                else it->bytes = (uint64_t)st.st_size;
+            }
+        }
+        /* 大小统计完以后再判断白名单和运行状态：被挡住的条目也带着大小展示，方便用户判断。 */
+        it->running = (it->uid >= 0) && uid_is_running(it->uid);
         if (!(r->tier & TIER_SPECIAL) &&
             (whitelist_path_match(it->path) || (*pkg && whitelist_pkg_match(pkg)))) {
-            it->blocked = 1; it->reason = "whitelisted"; continue;
-        }
-        it->running = (it->uid >= 0) && uid_is_running(it->uid);
-        if (it->running && !(r->tier & (TIER_BASIC | TIER_SPECIAL)) && !include_running) {
-            it->blocked = 1; it->reason = "app_running"; continue;
-        }
-        if (!compute_sizes) continue;
-        if (deep_budget_exhausted()) { it->blocked = 1; it->reason = "scan_incomplete"; continue; }
-        if (it->is_dir) {
-            SizeInfo info;
-            if (size_path(it->path, cutoff, DEEP_ITEM_ENTRY_BUDGET, &info) != 0) {
-                it->blocked = 1; it->reason = "unreadable"; continue;
-            }
-            it->bytes = info.bytes;
-            it->recent = info.recent;
-            it->entries = info.entries;
-            g_deep_entries += info.entries;
-            g_deep_errors += info.errors;
-            if (info.truncated) { it->blocked = 1; it->reason = "too_large"; }
-        } else {
-            struct stat st;
-            if (lstat(it->path, &st) != 0 || !S_ISREG(st.st_mode)) {
-                it->blocked = 1; it->reason = "unreadable"; continue;
-            }
-            if (cutoff && st.st_mtime >= cutoff) it->recent = (uint64_t)st.st_size;
-            else it->bytes = (uint64_t)st.st_size;
+            it->blocked = 1; it->reason = "whitelisted";
+        } else if (it->running && !(r->tier & (TIER_BASIC | TIER_SPECIAL)) && !r->running_ok && !include_running) {
+            it->blocked = 1; it->reason = "app_running";
         }
     }
 }
@@ -2124,7 +2142,7 @@ typedef struct {
     int removed, kept, failed;
 } CleanResult;
 
-static int g_run_rejected = 0, g_run_items = 0, g_run_failed = 0;
+static int g_run_rejected = 0, g_run_items = 0, g_run_failed = 0, g_run_removed = 0;
 static uint64_t g_run_total = 0;
 
 static void runclean_accum(const CleanResult *res) {
@@ -2137,6 +2155,7 @@ static void runclean_accum(const CleanResult *res) {
     c->cleanable_count = c->count;
     g_run_items++;
     g_run_total += res->freed;
+    g_run_removed += res->removed;
     if (!strcmp(res->status, "partial")) { c->failed++; g_run_failed++; }
 }
 
@@ -2171,7 +2190,7 @@ static int lists_load(const char * const files[], const char * const categories[
             } else norm = p;
             l = strlen(norm);
             while (l > 1 && norm[l - 1] == '/') norm[--l] = '\0';
-            if (deep_rule_add(SCOPE_SYS, norm, TIER_LIST, categories[k], "名单规则", "", 0, 0) < 0)
+            if (deep_rule_add(SCOPE_SYS, norm, TIER_LIST, categories[k], "名单规则", "", 0, 0, 1) < 0)
                 fprintf(stderr, "WARN list %s: ignored line: %s\n", files[k], p);
             else added++;
         }
@@ -2261,8 +2280,8 @@ static int clean_one(const char *line, int apply, uint64_t known_size, CleanResu
         if (g) reject = g;
         else if (!(rule->tier & TIER_SPECIAL) &&
                  (whitelist_path_match(line) || (*pkg && whitelist_pkg_match(pkg)))) reject = "whitelisted";
-        else if (!(rule->tier & (TIER_BASIC | TIER_SPECIAL | TIER_LIST)) && !g_clean_include_running &&
-                 uid >= 0 && uid_is_running(uid)) reject = "app_running";
+        else if (!(rule->tier & (TIER_BASIC | TIER_SPECIAL | TIER_LIST)) && !rule->running_ok &&
+                 !g_clean_include_running && uid >= 0 && uid_is_running(uid)) reject = "app_running";
     }
     if (reject) {
         res->reason = reject;
@@ -2354,6 +2373,7 @@ static int cmd_deep(int tiers, long min_bytes, int limit, int offset, const char
         const char *cat = g_deep_rules[it->rule].category;
         if (it->blocked) { blocked++; continue; }
         if (it->bytes < (uint64_t)min_bytes) continue;
+        if (!it->bytes && !it->recent) continue;
         if (category && strcmp(category, cat)) continue;
         cat_stat(cat)->count++;
         cat_stat(cat)->bytes += it->bytes;
@@ -2371,6 +2391,7 @@ static int cmd_deep(int tiers, long min_bytes, int limit, int offset, const char
         const DeepRule *r = &g_deep_rules[it->rule];
         if (it->blocked) continue;
         if (it->bytes < (uint64_t)min_bytes) continue;
+        if (!it->bytes && !it->recent && min_bytes == 0) continue;     /* 没有可清理内容的空目录不展示 */
         if (category && strcmp(category, r->category)) continue;
         shown++;
         if (shown <= begin) continue;
@@ -2389,6 +2410,28 @@ static int cmd_deep(int tiers, long min_bytes, int limit, int offset, const char
                r->remove ? "remove" : "clear", it->running ? "true" : "false");
         emitted++;
     }
+    /* 被挡住的条目也输出（最多 300 条），界面据此说明"应用正在运行"或"已在白名单"。 */
+    for (i = 0, shown = 0; i < g_item_count && shown < 300; i++) {
+        DeepItem *it = &g_items[i];
+        const DeepRule *r = &g_deep_rules[it->rule];
+        if (!it->blocked || !strcmp(it->reason, "covered")) continue;
+        if (it->bytes < (uint64_t)min_bytes) continue;
+        if (!it->bytes && !it->recent) continue;
+        if (category && strcmp(category, r->category)) continue;
+        if (emitted) putchar(',');
+        printf("{\"path\":");
+        json_str(it->path);
+        printf(",\"size\":%llu,\"category\":\"%s\",\"label\":", (unsigned long long)it->bytes, r->category);
+        json_str(category_label(r->category));
+        printf(",\"tier\":\"%s\",\"package\":", tier_name(r->tier));
+        json_str(it->pkg);
+        printf(",\"desc\":");
+        json_str(r->desc);
+        printf(",\"running\":%s,\"cleanup_allowed\":false,\"reason\":\"%s\"}",
+               it->running ? "true" : "false", it->reason);
+        emitted++;
+        shown++;
+    }
     printf("],\"shown\":%d,\"blocked\":%d,\"running\":%d,\"scanned_entries\":%ld,\"truncated\":%s,\"errors\":%ld",
            emitted, blocked, running, g_deep_entries, g_deep_truncated ? "true" : "false", g_deep_errors);
     print_cat_stats("categories", 0);
@@ -2399,11 +2442,12 @@ static int cmd_deep(int tiers, long min_bytes, int limit, int offset, const char
 /* 名单执行：把黑名单 / MT 名单交给引擎。不加 --apply 时只列出命中项和大小。 */
 static int cmd_lists(int apply, const char * const files[], const char * const categories[], int nlists,
                      const char *whitelist_file, int limit) {
-    int i, emitted = 0, blocked = 0, rejected = 0, failed = 0;
+    int i, emitted = 0, blocked = 0, rejected = 0, failed = 0, removed = 0;
     uint64_t total = 0, freed_total = 0;
     if (load_packages() < 0) return 2;
     load_whitelist(whitelist_file);
     g_clean_tiers = TIER_LIST;
+    g_clean_skip_running = 0;
     if (lists_load(files, categories, nlists) < 0) return 2;
     lower_priority(1);
     deep_scan(TIER_LIST);
@@ -2415,7 +2459,19 @@ static int cmd_lists(int apply, const char * const files[], const char * const c
         const DeepRule *r = &g_deep_rules[it->rule];
         CleanResult res;
         const char *status = "";
-        if (it->blocked) { blocked++; continue; }
+        if (it->blocked) {
+            /* 被保护规则拦下的名单条目也列出来，方便用户核对名单。 */
+            blocked++;
+            if (!apply && emitted < limit && strcmp(it->reason, "covered")) {
+                if (emitted) putchar(',');
+                printf("{\"path\":");
+                json_str(it->path);
+                printf(",\"size\":%llu,\"category\":\"%s\",\"status\":\"blocked\",\"reason\":\"%s\"}",
+                       (unsigned long long)it->bytes, r->category, it->reason);
+                emitted++;
+            }
+            continue;
+        }
         if (!apply) {
             total += it->bytes;
             cat_stat(r->category)->count++;
@@ -2426,6 +2482,7 @@ static int cmd_lists(int apply, const char * const files[], const char * const c
             if (!strcmp(status, "rejected")) { rejected++; it->reason = res.reason; }
             else {
                 freed_total += res.freed;
+                removed += res.removed;
                 cat_stat(r->category)->count++;
                 cat_stat(r->category)->bytes += res.freed;
                 if (strcmp(status, "deleted")) { failed++; cat_stat(r->category)->failed++; }
@@ -2442,8 +2499,8 @@ static int cmd_lists(int apply, const char * const files[], const char * const c
             emitted++;
         }
     }
-    printf("],\"shown\":%d,\"blocked\":%d,\"rejected\":%d,\"failed\":%d,\"total_size\":%llu,\"freed_size\":%llu",
-           emitted, blocked, rejected, failed, (unsigned long long)total, (unsigned long long)freed_total);
+    printf("],\"shown\":%d,\"blocked\":%d,\"rejected\":%d,\"failed\":%d,\"total_size\":%llu,\"freed_size\":%llu,\"removed\":%d",
+           emitted, blocked, rejected, failed, (unsigned long long)total, (unsigned long long)freed_total, removed);
     print_cat_stats("categories", 1);
     printf("}\n");
     return 0;
@@ -2466,7 +2523,7 @@ static int cmd_runclean(int apply, int tiers, const char *deep_rules_file, const
     detect_vendor(vendor, sizeof(vendor));
     if (load_rules(rules_file, vendor) < 0) { fprintf(stderr, "ERR load system rules\n"); return 2; }
     g_cat_count = 0;
-    g_run_rejected = g_run_items = g_run_failed = 0;
+    g_run_rejected = g_run_items = g_run_failed = g_run_removed = 0;
     g_run_total = 0;
 
     /* 1. 应用缓存 */
@@ -2523,8 +2580,8 @@ static int cmd_runclean(int apply, int tiers, const char *deep_rules_file, const
     }
     printf("{\"ok\":true,\"dry_run\":%s", apply ? "false" : "true");
     print_cat_stats("categories", 1);
-    printf(",\"total_items\":%d,\"total_bytes\":%llu,\"rejected\":%d,\"failed\":%d,\"cache_truncated\":%s,\"deep_truncated\":%s,\"elapsed_ms\":%lld}\n",
-           g_run_items, (unsigned long long)g_run_total, g_run_rejected, g_run_failed,
+    printf(",\"total_items\":%d,\"total_bytes\":%llu,\"removed\":%d,\"rejected\":%d,\"failed\":%d,\"cache_truncated\":%s,\"deep_truncated\":%s,\"elapsed_ms\":%lld}\n",
+           g_run_items, (unsigned long long)g_run_total, g_run_removed, g_run_rejected, g_run_failed,
            g_tree_truncated ? "true" : "false", g_deep_truncated ? "true" : "false",
            (long long)(time(NULL) - started) * 1000);
     return 0;
