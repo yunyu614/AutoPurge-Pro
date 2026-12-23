@@ -978,6 +978,13 @@ jobs:
           unzip -l "dist/$package"
           echo "package=$package" >> "$GITHUB_OUTPUT"
 
+      - name: Check the package against KernelSU Modules rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || pip install pyyaml
+          python3 tests/ksu_package_check.py "dist/${{ steps.package.outputs.package }}" module.yaml
+
       - name: Upload installable module ZIP
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
