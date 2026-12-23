@@ -27,7 +27,7 @@ jobs:
           while IFS= read -r -d '' file; do
             echo "Checking $file"
             sh -n "$file"
-          done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' -o -path 'source/Configuration_File/自定义定时设置/Timing_Settings' \) -print0)
+          done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' \) -print0)
 
       - name: Test configured APK cleanup boundaries and module-backup preview
         shell: bash
@@ -143,7 +143,7 @@ jobs:
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           mkdir -p "$tmp/module/bin" "$tmp/config/名单配置" "$tmp/config/自定义定时设置"
-          printf 'master_switch=true\nblacklist_cleaning=false\nmt_cleaning=true\napk_cleaning=false\nmodule_residue_cleaning=false\n' > "$tmp/config/配置.conf"
+          printf 'master_switch=true\nblacklist_cleaning=false\nmt_cleaning=true\napk_cleaning=false\nmodule_residue_cleaning=false\nengine_lists=false\n' > "$tmp/config/配置.conf"
           printf 'storage_root=%s\ndownload=%s\n' "$tmp/storage" "$tmp/storage/Download" > "$tmp/config/FilePaths.conf"
           printf '#!/bin/sh\nexit 0\n' > "$tmp/module/bin/TimingClear"
           cat > "$tmp/module/bin/MTClear" <<'SH'
@@ -214,6 +214,10 @@ jobs:
           /data/media/0
           /sdcard/.*
           /data/tombstones/*
+          /data/media/0/.zzz
+          /data/media/0/.2345*
+          /data/media/0/.com.kuaishou.nebula/
+          /data/media/0/..*
           EOF
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh sanitize_rules > "$tmp/sanitize-result.json"
@@ -223,9 +227,12 @@ jobs:
           assert open(sys.argv[2], encoding="utf-8").read().strip() == '{"status":"ok"}', sys.argv[2]
           # Generic cache rules stay; rules inside whitelisted paths, system directories
           # and the shared-storage root itself are removed and logged.
-          assert kept == ["/data/data/*/cache/*", "/data/media/0/Android/data/*/cache/*", "/data/tombstones/*"], kept
+          # Hidden-file rules under the shared-storage root stay; only the two over-wide
+          # root patterns (/data/media/0/..* and /data/media/0/.*) are removed.
+          assert kept == ["/data/data/*/cache/*", "/data/media/0/Android/data/*/cache/*", "/data/tombstones/*",
+                          "/data/media/0/.zzz", "/data/media/0/.2345*", "/data/media/0/.com.kuaishou.nebula/"], kept
           log = open(sys.argv[3], encoding="utf-8").read()
-          assert log.count("已移除规则") == 7, log
+          assert log.count("已移除规则") == 8, log
           PY
           # The shipped templates must not contain rules that the migration would remove.
           python3 - <<'PY'
@@ -249,6 +256,10 @@ jobs:
 
       - name: Compile native scanner on host for source validation
         run: cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
+
+      - name: Test deep-clean pipeline behavior (rules, guards, one-tap, lists)
+        shell: bash
+        run: sudo sh tests/engine_tests.sh /tmp/autopurge_scan_check
 
       - name: Verify scanner errors use real line endings
         shell: bash
@@ -329,18 +340,19 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
-          start = c.index("static int cmd_cache(")
+          start = c.index("#define PER_APP_ENTRY_BUDGET")
           end = c.index("static int cmd_dir(", start)
           cache = c[start:end]
           assert "resolve_user_media_root(android_user, media_root" in cache
           assert '"/storage/emulated/%d/Android/data/' not in cache
           assert '"/data/user_de/%d/' in cache
-          assert "media_status == 0 && is_dir(p3)" in cache
+          assert "media_status == 0 ? cache_size_one(p3" in cache
           assert "if (media_status == -1) g_err_count++;" in cache
+          assert "PER_APP_ENTRY_BUDGET" in cache, "each app needs its own scan budget"
           print("app-cache external paths use physical per-user media resolver")
           PY
 
-      - name: Verify cleanup is blocked for incomplete scans and secondary processes are recognized
+      - name: Verify cleanup is blocked for incomplete scans and running apps are detected by UID
         shell: bash
         run: |
           set -euo pipefail
@@ -348,11 +360,11 @@ jobs:
           from pathlib import Path
           c = Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
           js = Path("source/webroot/app.js").read_text(encoding="utf-8")
-          start = c.index("static int is_running(const char *pkg)")
-          end = c.index("/* 白名单函数定义", start)
-          running = c[start:end]
-          assert 'if (!strcmp(name, pkg)) return 1;' in running
-          assert "name[pkg_len] == ':'" in running
+          # Running apps are recognised by their UID (read from /proc/<pid>/status), not by process name.
+          assert 'if (!strncmp(line, "Uid:", 4))' in c
+          assert "static int uid_is_running(int uid)" in c
+          # Deep rules for code caches are skipped while the app runs unless the rule opts in.
+          assert '!rule->running_ok &&' in c
           assert "STATE.fileScanIncomplete = d.truncated === true || Number(d.errors || 0) > 0;" in js
           assert 'if (STATE.fileScanIncomplete) { toast("文件扫描不完整或存在读取异常' in js
           assert 'if (STATE.corpseTruncated || STATE.corpseErrors > 0)' in js
@@ -360,23 +372,66 @@ jobs:
           assert 'if (STATE.fileScanIncomplete || !item || !isSelectableStorageFile(item.path)) return;' in js
           assert 'STATE.fileScanIncomplete ? "disabled" : ""' in js, "incomplete storage scans must visibly disable file selection"
           assert 'STATE.cacheErrors = Number(d.errors || 0);' in js
-          assert 'full.truncated === true || Number(full.errors || 0) > 0' in js
-          print("Incomplete-scan destructive guards, cache error handling and Android secondary-process matching passed")
+          print("Incomplete-scan destructive guards and UID-based running detection passed")
           PY
 
-      - name: Verify incomplete cache scans disable selection and cleanup UI
+      - name: Verify incomplete cache scans disable only the affected apps
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
           js = Path("source/webroot/app.js").read_text(encoding="utf-8")
-          assert '${STATE.cacheTruncated || STATE.cacheErrors > 0 ? "disabled" : ""} onchange="togglePick(' in js
-          assert 'function togglePick(pkg, on) {\n  if (STATE.cacheTruncated || STATE.cacheErrors > 0) return;' in js
-          assert 'function selectAllApps(on) {\n  if (STATE.cacheTruncated || STATE.cacheErrors > 0)' in js
-          assert 'disabled = n === 0 || STATE.cacheTruncated || STATE.cacheErrors > 0;' in js
-          assert 'if (full.truncated === true || Number(full.errors || 0) > 0)' in js
-          print("Incomplete cache scans cannot be selected or cleaned from the UI")
+          # An app whose cache could not be read completely is disabled on its own; the whole list is
+          # disabled only when the global scan budget was exhausted.
+          assert 'return !STATE.cacheTruncated && !!it && it.partial !== true;' in js
+          assert 'function togglePick(i, on) {\n  const it = STATE.cache[i];\n  if (!cacheItemSelectable(it)) return;' in js
+          assert 'function selectAllApps(on) {\n  if (on && STATE.cacheTruncated)' in js
+          assert 'if (!match || it.partial === true) return;' in js
+          assert 'disabled = n === 0 || STATE.cacheTruncated;' in js
+          assert 'if (full.truncated === true)' in js
+          # Row handlers carry an array index, never a package name or a path.
+          assert 'onchange="togglePick(${i}, this.checked)"' in js
+          assert "togglePick('${" not in js
+          print("Incomplete cache scans disable only the affected apps")
+          PY
+
+      - name: Verify tiered cleaning UI safety properties
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          js = Path("source/webroot/app.js").read_text(encoding="utf-8")
+          html = Path("source/webroot/index.html").read_text(encoding="utf-8")
+          # The tier passed to the backend and the cleanup mode are fixed values, never free input.
+          assert 'const CLEAN_TIERS = ["basic", "basic,deep", "special"];' in js
+          assert 'const tier = CLEAN_TIERS.indexOf(tiers) >= 0 ? tiers : "basic";' in js
+          assert 'const safeMode = mode === "all" ? "all" : "manual";' in js
+          # Tier rows escape every dynamic string and use index-based handlers only.
+          tier = js[js.index("function tierRowHtml("):js.index("function pickedTierItems(")]
+          assert tier.count("esc(it.path)") >= 2, "tier rows must escape paths"
+          assert 'esc(it.desc || "")' in tier
+          assert 'onchange="toggleDeepPick(' + "'" + ' + i + ' + "'" + ', this.checked)"' in tier
+          # Chat media needs two confirmations and is never pre-selected.
+          special = js[js.index("async function cleanSpecialSelected("):js.index("let _deepSwitchBusy")]
+          assert special.count("confirm(") == 2, "special cleaning needs two confirmations"
+          # Every duplicate group keeps one copy that cannot be selected.
+          dup = js[js.index("function dupFileHtml("):js.index("function renderDupList(")]
+          assert "if (it.keep) {" in dup and "esc(it.path)" in dup
+          assert "toggleDupPick(' + f.i + ', this.checked)" in dup
+          # The rule editor keeps comments and blank lines, and refuses to save a file it could not read.
+          assert "function syncRuleIndex(" in js and "r.raw.splice(r.ruleAt[i], 1);" in js
+          assert "STATE.rules.loadFailed" in js
+          # The scheduler is applied through the control script; no script on shared storage is executed.
+          assert "timing_sh" not in js
+          assert 'apply_schedule' in js
+          # No external resources: the page only loads its own files.
+          for tag in ("script", "link"):
+              import re
+              for url in re.findall(r'<%s[^>]+(?:src|href)="([^"]+)"' % tag, html):
+                  assert not re.match(r"^(https?:)?//", url), url
+          print("Tiered cleaning UI safety properties passed")
           PY
 
       - name: Verify every destructive path uses no-follow fd traversal
@@ -389,15 +444,19 @@ jobs:
           start = c.index("static int open_dir_nofollow_path")
           end = c.index("static int cmd_clean", start)
           helpers = c[start:end]
-          clean_start = c.index("static int cmd_clean")
-          clean_end = c.index("static int cmd_", clean_start + 20)
+          # Every delete goes through clean_one: the stdin command, the one-tap run and list execution.
+          clean_start = c.index("static int clean_one(")
+          clean_end = c.index("static int cmd_clean(", clean_start)
           clean = c[clean_start:clean_end]
+          assert "clean_one(" in c[c.index("static int cmd_runclean("):c.index("static void usage(")]
           assert 'openat(dirfd, part' in helpers
           assert 'O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC' in helpers
           assert 'open_dir_nofollow_path(path)' in helpers
           assert 'unlink_regular_file_nofollow(line, &freed)' in clean
           assert 'unlink(line)' not in clean
-          assert 'clear_dir_contents(line, &removed, &failed)' in clean
+          assert 'clear_dir_contents_age(line, cutoff, &removed, &kept, &failed)' in clean
+          assert 'unlink_emptied_dir_nofollow(line)' in clean
+          assert "path_has_symlink(line)" in clean and "deep_guard(line" in clean
           print("directory and regular-file cleanup use fd-relative no-follow traversal")
           PY
 
@@ -455,8 +514,10 @@ jobs:
           result = json.load(open(sys.argv[1], encoding="utf-8"))
           items = {item["path"]: item for item in result["items"]}
           assert items["/data/anr"]["cleanup_allowed"] is True, items
-          assert items["/data/log"]["cleanup_allowed"] is False, items
-          assert items["/data/system/dropbox"]["cleanup_allowed"] is False, items
+          # L1/L2 rules in the shipped table are cleanable, including the system log locations
+          # that the old hard-coded allowlist used to reject.
+          assert items["/data/log"]["cleanup_allowed"] is True, items
+          assert items["/data/system/dropbox"]["cleanup_allowed"] is True, items
           assert items["/data/miui/debug_log"]["cleanup_allowed"] is False, items
           PY
           echo /data/anr > "$whitelist"
@@ -748,7 +809,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          source = Path("source/Configuration_File/自定义定时设置/Timing_Settings.sh").read_text(encoding="utf-8")
+          source = Path("source/bin/Timing_Settings.sh").read_text(encoding="utf-8")
           start = source.index("valid_weekday() {")
           end = source.index("\n}", start) + 2
           function = source[start:end]
@@ -780,7 +841,8 @@ jobs:
           install = Path("source/install.sh").read_text(encoding="utf-8")
           uninstall = Path("source/uninstall.sh").read_text(encoding="utf-8")
           interval = Path("source/bin/interval_daemon.sh").read_text(encoding="utf-8")
-          timing = Path("source/Configuration_File/自定义定时设置/Timing_Settings.sh").read_text(encoding="utf-8")
+          timing = Path("source/bin/Timing_Settings.sh").read_text(encoding="utf-8")
+          assert "/data/adb/modules/Clear_Rubbish" not in timing, "the scheduler must derive its module directory from the script path"
           ctl = Path("source/bin/autopurge_ctl.sh").read_text(encoding="utf-8")
           assert 'CONFIG_WAS_PRESENT=true' in install
           preserve = install.index('if [ "$CONFIG_WAS_PRESENT" = "false" ]; then')
@@ -969,6 +1031,13 @@ jobs:
           )
           unzip -l "dist/$package"
           echo "package=$package" >> "$GITHUB_OUTPUT"
+
+      - name: Check the package against KernelSU Modules rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || pip install pyyaml
+          python3 tests/ksu_package_check.py "dist/${{ steps.package.outputs.package }}" module.yaml
 
       - name: Upload installable module ZIP
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

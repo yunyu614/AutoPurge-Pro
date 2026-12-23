@@ -18,13 +18,22 @@
 
 ## 规则名单保护
 
-旧版 `MTClear` 与 `TimingClear` 直接读取共享存储中的 MT 名单和黑名单，不读取白名单。`autopurge_ctl.sh` 在名单或白名单发生变化后执行迁移，移除的规则逐条写入 `Clear.log`：
+从 v5.1.0 起，黑名单和 MT 名单默认由引擎执行，每一条都经过与其它清理相同的保护检查。下面的迁移规则仍然适用于 `engine_lists=false` 的旧版执行方式：旧版 `MTClear.legacy` 与 `TimingClear` 直接读取共享存储中的 MT 名单和黑名单，不读取白名单。`autopurge_ctl.sh` 在名单或白名单发生变化后执行迁移，移除的规则逐条写入 `Clear.log`：
 
 - MT 名单：指向 `/data/media/0` 下用户数据目录的规则，包括 `TWRP`、`Recordings`、`Alarms`、`Ringtones`、`Audiobooks`、`Podcasts`、`Subtitles`、`backups` 和 `com.*`。
 - 两份名单：落在白名单路径型条目之下的规则，覆盖白名单路径上级目录的规则，以及通配符能匹配到白名单路径本身的规则。`/sdcard` 与 `/storage/emulated/0` 前缀按 `/data/media/0` 比较。
 - 黑名单：指向系统关键目录（`/system`、`/vendor`、`/product`、`/data/adb`、`/data/system` 等）或共享存储根目录本身的规则。
 
 迁移只移除规则，不会新增。通用的通配规则（如 `/data/data/*/cache/*`）保留；只是通过通配符替换才落到受保护目录内部的规则不会被移除。WebUI 的规则编辑页使用相同的判断拦截这类规则。
+
+## 清理档位与深度规则
+
+- 规则库是模块自带的受信数据，格式见 `source/engine/rules/deep_paths.conf` 文件头。
+- 档位：`basic` 随定时任务执行；`deep` 默认开启，自动清理每天最多一次；`special` 只在用户逐类勾选后执行；`list` 用于用户名单。
+- 规则只能指向缓存位置。路径中带有 `databases`、`shared_prefs`、`no_backup` 或 `*database*` 的目录任何规则都不会清理；整个 `files` 或 `cache` 目录不能作为深度规则的目标。
+- 删除前每个路径都会重新与规则匹配一次，并再过一遍保护检查、白名单和运行状态。应用正在运行时，没有标注 `running=ok` 的深度规则会被跳过。
+- 带有时间条件的规则只处理早于该时间的文件，因此没能清空的子目录不算失败。
+- 用户名单按 `list` 档位执行，并额外受系统目录保护名单的约束。
 
 ## 递归删除
 

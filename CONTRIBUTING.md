@@ -22,6 +22,9 @@ node --check source/webroot/app.js
 
 # C 扫描引擎的主机编译检查
 cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
+
+# 引擎行为测试（需要 root；会临时创建并删除 /data 下的测试目录，不能在真机上运行）
+sh tests/engine_tests.sh /tmp/autopurge_scan_check
 ```
 
 CI 还会在临时目录中运行清理边界、符号链接保护、规则迁移和调度测试，并在 Android NDK 下重建 ARM64 扫描器。CI 通过不代表真机验收，涉及删除行为的改动请在设备上验证后再提交。

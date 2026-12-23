@@ -15,7 +15,6 @@ const FILES = {
   mtlist: `${CONFIG_DIR}/名单配置/MT.conf`,
   main_conf: `${CONFIG_DIR}/配置.conf`,
   timing_conf: `${CONFIG_DIR}/自定义定时设置/定时设置.conf`,
-  timing_sh: `${CONFIG_DIR}/自定义定时设置/Timing_Settings.sh`,
     clear_log: `${CONFIG_DIR}/Clear.log`,
   history_log: `${CONFIG_DIR}/History_Files.log`,
 };
@@ -63,6 +62,8 @@ const STATE = {
   cacheHasMore: false,
   cacheTruncated: false,
   cacheErrors: 0,
+  cacheCleanable: 0,
+  cachePartialApps: 0,
   appTotal: 0,
   system: [],
   corpse: [],
@@ -76,11 +77,30 @@ const STATE = {
   filePicked: new Set(),
   fileScanIncomplete: false,
   fileTopItems: [],
-  rules: { type: "blacklist", lines: [] },
+  dupGroups: [],
+  dupItems: [],
+  dupPicked: new Set(),
+  dupIncomplete: false,
+  rules: { type: "blacklist", lines: [], raw: [], ruleAt: [], eol: "\n" },
   logCategory: "clean",
+  config: null,
+  deep: newTierState(),
+  special: newTierState(),
 };
 
 const Bridge = { ready: false, obj: null, moddir: "" };
+
+/* 深度清理 / 专项清理两张卡片各自的状态。items 是可清理条目，blocked 是只展示的条目；
+ * picked、pickedCats 里只存序号和类别名，不存路径。 */
+function newTierState() {
+  return {
+    items: [], blocked: [], cats: [],
+    picked: new Set(), pickedCats: new Set(),
+    closed: new Set(), shown: {},
+    truncated: false, errors: 0, total: 0, blockedCount: 0,
+    scanned: false, busy: false, cleaning: false,
+  };
+}
 
 /* ---------- 桥接 ---------- */
 function detectBridge() {
@@ -158,6 +178,12 @@ function fmt(bytes) {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 
+/* JSON 里的数值字段：缺失或不是数字时用 fallback，null 不当成 0。 */
+function num(v, fallback) {
+  const n = typeof v === "number" ? v : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -187,7 +213,8 @@ function switchPage(id) {
   const t = document.getElementById("tab-" + (tabForPage[id] || "mine"));
   if (p) p.classList.add("active");
   if (t) t.classList.add("active");
-  if (id === "overview") refreshOverview();
+  if (id === "overview") { refreshOverview(); loadOneTapPreview(); }
+  if (id === "clean") loadDeepSwitch();
   if (id === "rules") loadRuleFile();
   if (id === "settings") loadSchedule();
   if (id === "logs") loadLogs();
@@ -218,7 +245,10 @@ async function _refreshOverviewInner() {
   document.getElementById("ovDirs").textContent = Number(st2.total_dirs || 0).toLocaleString();
   document.getElementById("ovLastFiles").textContent = `上次 ${Number(st2.last_run_files || 0)}`;
   document.getElementById("ovLastDirs").textContent = `上次 ${Number(st2.last_run_dirs || 0)}`;
-  document.getElementById("ovFreed").textContent = fmt(Number(st2.observed_space_increase_kb || 0) * 1024);
+  // 释放量以引擎实际删除的字节数为准；df 差值会把其他应用的读写也算进来。
+  document.getElementById("ovFreed").textContent = fmt(st2.total_freed_bytes || 0);
+  const lastFreed = document.getElementById("ovLastFreed");
+  if (lastFreed) lastFreed.textContent = `上次清理释放 ${fmt(st2.last_run_freed_bytes || 0)}`;
   document.getElementById("ovRuns").textContent = `执行 ${Number(st2.total_runs || 0)} 次`;
   document.getElementById("ovLastTime").textContent = st2.last_clean_time || "—";
 
@@ -243,21 +273,28 @@ async function _refreshOverviewInner() {
     document.getElementById("ovPct").textContent = `已用 ${pct.toFixed(0)}%`;
     document.getElementById("ovUsed").textContent = `已用 ${fmt(used)}`;
     document.getElementById("ovFree").textContent = `可用 ${fmt(avail)}`;
+  } else {
+    // df 读不到容量时显示“无法读取”，不按 0 计算百分比，也不显示虚构的容量。
+    document.getElementById("ovBar").style.width = "0%";
+    document.getElementById("ovPct").textContent = "无法读取";
+    document.getElementById("ovUsed").textContent = "已用 —";
+    document.getElementById("ovFree").textContent = "可用 —";
   }
 
   const cfg = d.config || {};
+  STATE.config = cfg;
   const set = (id, k) => { const el = document.getElementById(id); if (el && k in cfg) el.checked = cfg[k] === true; };
   set("swMaster", "master_switch"); set("swBlackClean", "blacklist_cleaning");
   set("swMtClean", "mt_cleaning"); set("swLogClean", "log_cleaning");
   set("swModResidue", "module_residue_cleaning"); set("swApkClean", "apk_cleaning");
-  set("swTimed", "timed_cleaning");
+  set("swTimed", "timed_cleaning"); set("swDeep", "deep_cleaning"); set("swEngineLists", "engine_lists");
   const on = cfg.master_switch === true;
   const el = document.getElementById("autoState");
   if (el) el.textContent = on ? "全部自动任务已启用" : "已关闭，不会自动清理";
-  const subKeys = ["blacklist_cleaning","mt_cleaning","log_cleaning","module_residue_cleaning","apk_cleaning","timed_cleaning"];
+  const subKeys = ["blacklist_cleaning","mt_cleaning","log_cleaning","module_residue_cleaning","apk_cleaning","timed_cleaning","deep_cleaning","engine_lists"];
   const enabled = subKeys.filter((k) => cfg[k] === true).length;
   const ts = document.getElementById("taskState");
-  if (ts) ts.textContent = `${enabled}/6 已开`;
+  if (ts) ts.textContent = `${enabled}/${subKeys.length} 已开`;
   document.getElementById("ovTitle").textContent = on ? "自动清理已开启" : "自动清理已关闭";
 }
 
@@ -520,35 +557,141 @@ async function deleteSelectedFiles() {
   } catch (e) { toast(`删除失败：${String(e.message || e).slice(0, 80)}`); }
   finally { if (btn) btn.disabled = STATE.filePicked.size === 0; }
 }
-/* ---------- 重复文件识别（只读，不提供批量删除） ---------- */
+/* ---------- 重复文件识别（每组始终保留一份，其余文件可手动勾选删除） ---------- */
+/* 每一组重复文件里，第一份始终保留、不能勾选；其余文件只有在不受保护的位置才可以勾选删除。
+ * dupItems 是所有文件的平铺列表，行内事件只传它在 dupItems 里的序号。 */
+function resetDupState() {
+  STATE.dupGroups = [];
+  STATE.dupItems = [];
+  STATE.dupPicked.clear();
+  STATE.dupIncomplete = false;
+}
+
+function applyDuplicateScan(d) {
+  resetDupState();
+  (Array.isArray(d.groups) ? d.groups : []).forEach((g) => {
+    const files = [];
+    (Array.isArray(g && g.files) ? g.files : []).forEach((f) => {
+      const i = STATE.dupItems.length;
+      STATE.dupItems.push({ path: String((f && f.path) || ""), size: Number((g && g.size) || 0), group: STATE.dupGroups.length, keep: files.length === 0 });
+      files.push({ i });
+    });
+    STATE.dupGroups.push({ size: Number((g && g.size) || 0), files });
+  });
+  // 扫描被截断时结果不完整，不允许据此删除；读取异常只是提示
+  STATE.dupIncomplete = d.truncated === true;
+}
+
+function dupFileHtml(f) {
+  const it = STATE.dupItems[f.i];
+  if (!it) return "";
+  const on = STATE.dupPicked.has(f.i);
+  let slot;
+  let cls = "dup-file";
+  if (it.keep) {
+    slot = '<span class="tag dup-keep">保留</span>';
+  } else if (!isSelectableStorageFile(it.path)) {
+    slot = '<span class="tag">受保护</span>';
+    cls += " locked";
+  } else {
+    slot = '<label class="app-check"><input type="checkbox"' + (on ? " checked" : "") +
+      (STATE.dupIncomplete ? " disabled" : "") + ' onchange="toggleDupPick(' + f.i + ', this.checked)" /></label>';
+  }
+  return '<div class="' + cls + '"><span class="dup-slot">' + slot + '</span><span class="dup-path">' + esc(it.path) + "</span></div>";
+}
+
+function renderDupList() {
+  const box = document.getElementById("duplicateList");
+  if (!box) return;
+  box.innerHTML = STATE.dupGroups.map((g, gi) => {
+    // 可回收的是除保留的一份之外的部分
+    const reclaim = g.files.length > 1 ? g.size * (g.files.length - 1) : 0;
+    return '<div class="row-item dup-group"><div class="row-text"><h4>重复组 ' + (gi + 1) + " · " + g.files.length +
+      " 个文件 · 每份 " + fmt(g.size) + '</h4><div class="dup-files">' + g.files.map(dupFileHtml).join("") +
+      '</div></div><strong>' + fmt(reclaim) + "</strong></div>";
+  }).join("") || '<div class="empty">没有发现符合条件的重复文件</div>';
+  updateDupSummary();
+}
+
+function updateDupSummary() {
+  const btn = document.getElementById("btnDeleteDuplicates");
+  const sum = document.getElementById("dupSelSummary");
+  const picked = STATE.dupItems.filter((_, i) => STATE.dupPicked.has(i));
+  const total = picked.reduce((a, x) => a + Number(x.size || 0), 0);
+  if (btn) btn.disabled = STATE.dupIncomplete || picked.length === 0;
+  if (sum) sum.textContent = picked.length ? `已选 ${picked.length} 个重复文件 · ${fmt(total)}` : "未选择";
+}
+
+function toggleDupPick(i, on) {
+  const it = STATE.dupItems[i];
+  // 每组的第一份和受保护位置的文件永远不可选
+  if (STATE.dupIncomplete || !it || it.keep || !isSelectableStorageFile(it.path)) return;
+  if (on) STATE.dupPicked.add(i); else STATE.dupPicked.delete(i);
+  updateDupSummary();
+}
+
+async function deleteSelectedDuplicates() {
+  if (STATE.dupIncomplete) { toast("重复文件扫描不完整，已阻止删除；请重新扫描"); return; }
+  const picked = STATE.dupItems.filter((_, i) => STATE.dupPicked.has(i));
+  if (!picked.length) { toast("请先勾选要删除的重复文件"); return; }
+  // 提交前再核对一遍：不含需要保留的那一份，每一组至少留一份，路径都在可选范围内
+  if (picked.some((x) => x.keep || !isSelectableStorageFile(x.path))) { toast("选择中包含不允许删除的文件"); return; }
+  const byGroup = {};
+  picked.forEach((x) => { byGroup[x.group] = (byGroup[x.group] || 0) + 1; });
+  const leavesNone = STATE.dupGroups.some((g, gi) => byGroup[gi] && byGroup[gi] >= g.files.length);
+  if (leavesNone) { toast("每一组重复文件都要保留一份，已阻止删除"); return; }
+  const total = picked.reduce((a, x) => a + Number(x.size || 0), 0);
+  if (!confirm(`永久删除选中的 ${picked.length} 个重复文件，共 ${fmt(total)}？\n每一组重复文件都会保留一份。此操作不可撤销。`)) return;
+  const btn = document.getElementById("btnDeleteDuplicates");
+  if (btn) btn.disabled = true;
+  try {
+    // 这些路径属于共享存储里的普通文件，走默认的 basic 档位
+    const job = await runCleaner(picked.map((x) => x.path));
+    toast("已提交删除任务，正在等待结果");
+    const result = await waitCleanerResult(job.out);
+    if (result && result.ok === true) {
+      const deleted = Number(result.deleted || 0);
+      const failed = Number(result.failed || 0);
+      const rejected = Number(result.rejected || 0);
+      toast(`${failed || rejected ? "部分完成" : "删除完成"}：已删除 ${deleted} 项 · 失败 ${failed} 项 · 安全拦截 ${rejected} 项 · 释放 ${fmt(result.freed_size || 0)}`);
+      await scanDuplicates();
+    } else if (result && result.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+    else toast("删除未完成，请重新扫描确认");
+  } catch (e) {
+    toast(`删除失败：${String(e && e.message ? e : "").slice(0, 80)}`);
+  } finally {
+    updateDupSummary();
+  }
+}
+
 async function scanDuplicates() {
   const btn = document.getElementById("btnScanDuplicates");
   const hint = document.getElementById("duplicateScanHint");
   const box = document.getElementById("duplicateList");
   if (!Bridge.ready) { toast("未连接 Root"); return; }
   btn.disabled = true;
+  resetDupState();
+  if (document.getElementById("btnDeleteDuplicates")) document.getElementById("btnDeleteDuplicates").disabled = true;
   hint.textContent = "正在按文件大小筛选，再对候选文件计算哈希并逐字节核验…";
   box.innerHTML = '<div class="empty">扫描中…</div>';
   try {
     const d = await scanCmd("duplicates /sdcard 1048576");
-    const groups = d.groups || [];
-    box.innerHTML = groups.map((group, index) => {
-      const files = group.files || [];
-      return '<div class="row-item"><div class="row-text"><h4>重复组 ' +
-        (index + 1) + ' · ' + files.length + ' 个文件</h4><p>' +
-        files.map((item) => esc(item.path)).join('<br>') +
-        '</p></div><strong>' + fmt(group.size || 0) + '</strong></div>';
-    }).join("") || '<div class="empty">没有发现符合条件的重复文件</div>';
-    hint.textContent = "发现 " + groups.length + " 组重复文件 · " +
+    applyDuplicateScan(d);
+    renderDupList();
+    const errors = Number(d.errors || 0);
+    hint.textContent = "发现 " + STATE.dupGroups.length + " 组重复文件 · " +
       Number(d.duplicate_file_count || 0) + " 个文件 · 理论可回收 " +
       fmt(d.duplicate_bytes_reclaimable || 0) +
       (d.truncated ? " · 已达到扫描/哈希/核验预算，结果不完整" : " · 扫描完整") +
       " · 哈希读取 " + fmt(d.hashed_bytes || 0) +
       " · 内容核验 " + fmt(d.compared_bytes || 0) +
-      (Number(d.errors || 0) ? " · 读取异常 " + Number(d.errors) + " 处" : "");
+      (errors ? " · 读取异常 " + errors + " 处" : "") +
+      (STATE.dupIncomplete ? " · 扫描不完整，暂不能选择删除" : " · 每组第一份始终保留");
   } catch (e) {
+    resetDupState();
     hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
     box.innerHTML = '<div class="empty">暂时无法完成重复文件识别</div>';
+    updateDupSummary();
   } finally {
     btn.disabled = false;
   }
@@ -568,6 +711,9 @@ async function resetCacheList() {
   STATE.cacheTruncated = d.truncated === true;
   STATE.cacheErrors = Number(d.errors || 0);
   STATE.cacheTotal = Number(d.total_size || 0);
+  // cleanable_size 不含“没有读完”的应用；旧版引擎没有这个字段时按总量显示
+  STATE.cacheCleanable = num(d.cleanable_size, STATE.cacheTotal);
+  STATE.cachePartialApps = num(d.partial_apps, 0);
   STATE.cacheMatched = Number(d.matched || 0);
   STATE.appTotal = Number(d.scanned_apps || 0);
   STATE.cacheAll = Array.isArray(d.items) ? d.items : [];
@@ -606,15 +752,31 @@ function onFilterInput() {
   _filterTimer = setTimeout(renderCacheList, 220);
 }
 
+/* 应用缓存的选择规则：只有“没有读完”（partial）的应用不可选；运行中的应用可以选，只加标记。
+ * 整个列表只在扫描被截断（truncated）时禁用；读取异常（errors）只是提示，不禁用。 */
+function cacheItemSelectable(it) {
+  return !STATE.cacheTruncated && !!it && it.partial !== true;
+}
+
+/* 摘要用可清理的大小：有应用的缓存没读完时，它与总量不同。 */
+function cacheCleanableSize() {
+  const total = Number(STATE.cacheTotal || 0);
+  return Number.isFinite(STATE.cacheCleanable) ? STATE.cacheCleanable : total;
+}
+
 function renderCacheList() {
   const box = document.getElementById("appList");
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
-  const list = STATE.cache.filter((x) => !f || x.package.toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f));
+  const match = (x) => !f || String(x.package || "").toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f);
+  /* 行内事件只传序号：序号指向 STATE.cache，包名不拼进脚本字符串。 */
+  const list = STATE.cache.map((it, i) => ({ it, i })).filter((x) => match(x.it));
 
-  document.getElementById("cacheCount").textContent = (STATE.cacheTruncated || STATE.cacheErrors > 0)
-    ? `部分扫描 · ${STATE.cacheShown} 项${STATE.cacheErrors ? ` · 异常 ${STATE.cacheErrors}` : ""}`
+  document.getElementById("cacheCount").textContent = STATE.cacheTruncated
+    ? `不完整 · ${STATE.cacheShown} 项`
     : (Number.isFinite(STATE.cacheMatched) && STATE.cacheMatched ? `${STATE.cacheShown} / ${STATE.cacheMatched}` : String(STATE.cacheShown));
-  document.getElementById("sumCache").textContent = fmt(STATE.cacheTotal);
+  const total = Number(STATE.cacheTotal || 0);
+  document.getElementById("sumCache").textContent = fmt(cacheCleanableSize() !== total ? cacheCleanableSize() : total);
+  renderCacheHint();
   document.getElementById("moreRow").hidden = !STATE.cacheHasMore;
 
   if (!list.length) {
@@ -623,16 +785,20 @@ function renderCacheList() {
     return;
   }
 
-  box.innerHTML = list.map((it) => {
+  box.innerHTML = list.map(({ it, i }) => {
     const on = STATE.selected.has(it.package);
     const ic = iconOf(it.package);
+    const partial = it.partial === true;
+    const tags = (partial ? '<span class="tag l2">未读完，暂不可清理</span>' : "") +
+      (it.running === true ? '<span class="tag run">运行中</span>' : "");
     return `
-      <div class="app-row ${on ? "picked" : ""}" data-pkg="${esc(it.package)}">
-        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${STATE.cacheTruncated || STATE.cacheErrors > 0 ? "disabled" : ""} onchange="togglePick('${esc(it.package)}', this.checked)" /></label>
+      <div class="app-row ${on ? "picked" : ""} ${partial ? "muted-row" : ""}" data-i="${i}">
+        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${cacheItemSelectable(it) ? "" : "disabled"} onchange="togglePick(${i}, this.checked)" /></label>
         <div class="app-icon" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
         <div class="app-meta">
           <div class="app-name">${esc(appName(it.package))}</div>
           <div class="app-pkg">${esc(it.package)}</div>
+          ${tags ? `<div class="app-tags">${tags}</div>` : ""}
         </div>
         <div class="app-size ${it.size > 1073741824 ? "big" : ""}">${fmt(it.size)}</div>
       </div>`;
@@ -640,31 +806,50 @@ function renderCacheList() {
   updateSelSummary();
 }
 
-function togglePick(pkg, on) {
-  if (STATE.cacheTruncated || STATE.cacheErrors > 0) return;
-  if (on) STATE.selected.add(pkg); else STATE.selected.delete(pkg);
-  const row = document.querySelector(`.app-row[data-pkg="${CSS.escape(pkg)}"]`);
+/* 应用缓存面板的说明行：可清理与总量、读取异常、没读完的应用数。 */
+function renderCacheHint() {
+  const el = document.getElementById("cacheHint");
+  if (!el) return;
+  if (!STATE.cacheAll.length) {
+    el.textContent = STATE.cacheTruncated ? "缓存扫描不完整，暂不能选择清理，请重新扫描" : "";
+    return;
+  }
+  const total = Number(STATE.cacheTotal || 0);
+  const cleanable = cacheCleanableSize();
+  const parts = [];
+  if (cleanable !== total) parts.push(`可清理 ${fmt(cleanable)}，全部缓存 ${fmt(total)}`);
+  if (STATE.cachePartialApps > 0) parts.push(`${STATE.cachePartialApps} 个应用的缓存没有读完，已标为不可清理`);
+  if (STATE.cacheTruncated) parts.push("扫描不完整，暂不能选择清理，请重新扫描");
+  else if (STATE.cacheErrors > 0) parts.push(`读取异常 ${STATE.cacheErrors} 处，列表可能偏少`);
+  el.textContent = parts.join(" · ");
+}
+
+function togglePick(i, on) {
+  const it = STATE.cache[i];
+  if (!cacheItemSelectable(it)) return;
+  if (on) STATE.selected.add(it.package); else STATE.selected.delete(it.package);
+  const row = document.querySelector(`#appList .app-row[data-i="${i}"]`);
   if (row) row.classList.toggle("picked", on);
   updateSelSummary();
 }
 
 function selectAllApps(on) {
-  if (STATE.cacheTruncated || STATE.cacheErrors > 0) { toast("缓存扫描不完整或存在读取异常，暂不能选择清理"); return; }
+  if (on && STATE.cacheTruncated) { toast("缓存扫描不完整，暂不能选择清理；请重新扫描"); return; }
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
   STATE.cache.forEach((it) => {
     const match = !f || it.package.toLowerCase().includes(f) || appName(it.package).toLowerCase().includes(f);
-    if (!match) return;
+    if (!match || it.partial === true) return; // 没有读完的应用不参与全选
     if (on) STATE.selected.add(it.package); else STATE.selected.delete(it.package);
   });
   renderCacheList();
 }
 
 function updateSelSummary() {
-  const picked = STATE.cache.filter((x) => STATE.selected.has(x.package));
+  const picked = STATE.cache.filter((x) => STATE.selected.has(x.package) && x.partial !== true);
   const n = picked.length;
   const total = picked.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("selSummary").textContent = n ? `已选 ${n} 个 · ${fmt(total)}` : "未选择";
-  document.getElementById("btnCleanSel").disabled = n === 0 || STATE.cacheTruncated || STATE.cacheErrors > 0;
+  document.getElementById("btnCleanSel").disabled = n === 0 || STATE.cacheTruncated;
 }
 
 /* ---------- 系统垃圾 ---------- */
@@ -818,12 +1003,474 @@ async function loadAppSize() {
   }
 }
 
+/* ---------- 深度清理 / 专项清理 ---------- */
+const DEEP_TIERS = "basic,deep";
+const DEEP_PAGE = 50; // 每个类别先显示这么多条，其余点“显示更多”
+const TIER_VIEW = {
+  deep: { list: "deepList", hint: "deepHint", btn: "btnCleanDeep", sum: "deepSelSummary", count: "deepCount" },
+  special: { list: "specialList", hint: "specialHint", btn: "btnCleanSpecial", sum: "specialSelSummary", count: null },
+};
+
+/* 新一轮扫描前清空上一轮的选择：序号只对当前这批条目有意义。 */
+function resetTierState(st) {
+  st.items = [];
+  st.blocked = [];
+  st.cats = [];
+  st.picked.clear();
+  st.pickedCats.clear();
+  st.shown = {};
+  st.truncated = false;
+  st.errors = 0;
+  st.total = 0;
+  st.blockedCount = 0;
+  return st;
+}
+
+/* 只有引擎明确允许清理、且路径是绝对路径的条目才带复选框。 */
+function isCleanableTierItem(x) {
+  return !!(x && x.cleanup_allowed === true && typeof x.path === "string" && x.path.startsWith("/"));
+}
+
+function applyTierScan(st, d) {
+  resetTierState(st);
+  const ok = [];
+  const no = [];
+  (Array.isArray(d.items) ? d.items : []).forEach((x) => {
+    if (isCleanableTierItem(x)) ok.push(x);
+    else if (x && typeof x === "object") no.push(x);
+  });
+  st.items = ok;
+  st.blocked = no;
+  st.cats = (Array.isArray(d.categories) ? d.categories : [])
+    .filter((c) => c && typeof c.category === "string")
+    .map((c) => ({ category: c.category, label: String(c.label || c.category) }));
+  // categories 里没有、但条目里出现的类别也补一个分组，保证每个条目都有归属
+  const known = {};
+  st.cats.forEach((c) => { known[c.category] = true; });
+  const addMissing = (list) => list.forEach((x) => {
+    const cat = String(x.category || "");
+    if (!cat || known[cat]) return;
+    known[cat] = true;
+    st.cats.push({ category: cat, label: String(x.label || cat) });
+  });
+  addMissing(st.items);
+  addMissing(st.blocked);
+  st.total = Number(d.total_size || 0);
+  st.blockedCount = Number(d.blocked || 0);
+  st.truncated = d.truncated === true;
+  st.errors = Number(d.errors || 0);
+  st.scanned = true;
+}
+
+async function scanTier(which) {
+  if (!Bridge.ready) { toast("未连接 Root"); return; }
+  const st = STATE[which];
+  const v = TIER_VIEW[which];
+  if (!st || !v || st.busy) return;
+  st.busy = true;
+  const btn = document.getElementById("btn" + (which === "special" ? "SpecialScan" : "DeepScan"));
+  if (btn) btn.disabled = true;
+  renderTierList(which, true);
+  try {
+    // 档位是固定值：普通 + 深度，或只看专项（聊天媒体）
+    const d = await scanCmd("deep " + (which === "special" ? "special" : DEEP_TIERS), 90000);
+    applyTierScan(st, d);
+    setTierHint(which, tierHintText(st, which));
+  } catch (e) {
+    resetTierState(st);
+    setTierHint(which, "扫描失败：" + String(e && e.message ? e.message : e).slice(0, 100));
+  } finally {
+    st.busy = false;
+    if (btn) btn.disabled = false;
+    renderTierList(which, false);
+  }
+}
+
+function scanDeep() { return scanTier("deep"); }
+function scanSpecial() { return scanTier("special"); }
+
+function setTierHint(which, text) {
+  const el = document.getElementById(TIER_VIEW[which].hint);
+  if (el) el.textContent = text;
+}
+
+function tierHintText(st, which) {
+  if (!st.items.length && !st.blocked.length) {
+    return which === "special" ? "没有发现微信 / QQ 的聊天媒体" : "没有发现可清理的缓存";
+  }
+  const parts = [`${which === "special" ? "聊天媒体" : "可清理缓存"} ${st.items.length} 项 · ${fmt(st.total)}`];
+  if (st.blocked.length) parts.push(`${st.blocked.length} 项暂不可清理`);
+  if (st.errors > 0) parts.push(`读取异常 ${st.errors} 处`);
+  // 扫描不完整时列出的条目仍然可以清理，但要提示结果可能偏少
+  if (st.truncated || st.errors > 0) parts.push("扫描不完整，结果可能偏少");
+  return parts.join(" · ");
+}
+
+/* 引擎给出的不可清理原因 → 给用户看的一句话；不认识的原因统一显示“暂不可清理”。 */
+function deepBlockReason(it) {
+  if (it && it.reason === "app_running") return "应用正在运行，关闭后可清理";
+  if (it && it.reason === "whitelisted") return "已在白名单";
+  return "暂不可清理";
+}
+
+/* 按类别分组：items 是可清理条目（带上它在 st.items 里的序号），blocked 是只展示的条目。 */
+function tierGroups(st) {
+  return st.cats.map((c, ci) => ({
+    ci, cat: c.category, label: c.label,
+    items: st.items.map((it, i) => ({ it, i })).filter((x) => x.it.category === c.category),
+    blocked: st.blocked.filter((b) => b.category === c.category),
+  }));
+}
+
+function tierGroupSize(g) {
+  return g.items.reduce((a, x) => a + Number(x.it.size || 0), 0);
+}
+
+function renderTierList(which, loading) {
+  const v = TIER_VIEW[which];
+  const st = STATE[which];
+  const box = document.getElementById(v.list);
+  if (!st || !box) return;
+  const count = v.count ? document.getElementById(v.count) : null;
+  if (loading) {
+    box.innerHTML = '<div class="empty">正在扫描…</div>';
+    if (count) count.textContent = "…";
+  } else if (!st.scanned) {
+    box.innerHTML = which === "special"
+      ? '<div class="empty">点按钮查看占用；这里不会自动选择，也不会自动清理</div>'
+      : '<div class="empty">点“扫描可清理缓存”读取可重新生成的缓存</div>';
+    if (count) count.textContent = "0";
+  } else {
+    box.innerHTML = tierGroups(st).map((g) =>
+      (which === "special" ? specialGroupHtml(st, g) : deepGroupHtml(st, g))).join("") ||
+      '<div class="empty">' + (which === "special" ? "没有发现微信 / QQ 的聊天媒体" : "没有发现可清理的缓存") + '</div>';
+    if (count) count.textContent = String(st.items.length);
+  }
+  updateTierSummary(which);
+}
+
+/* 重绘列表并保持滚动位置（展开、显示更多之后不跳回顶部）。 */
+function rerenderTierList(which) {
+  const box = document.getElementById(TIER_VIEW[which].list);
+  const top = box ? box.scrollTop : 0;
+  renderTierList(which, false);
+  if (box) box.scrollTop = top;
+}
+
+function tierGroupMeta(st, g, pickedN) {
+  let text = fmt(tierGroupSize(g)) + (g.items.length ? ` · ${g.items.length} 项` : "");
+  if (pickedN) text += ` · 已选 ${pickedN}`;
+  if (g.blocked.length) text += ` · ${g.blocked.length} 项暂不可清理`;
+  return text;
+}
+
+/* 深度清理的分组：标题行有“全选本类”的复选框，点标题折叠或展开，组内每条各有复选框。 */
+function deepGroupHtml(st, g) {
+  const closed = st.closed.has(g.cat);
+  const shown = st.shown[g.cat] || DEEP_PAGE;
+  const visible = g.items.slice(0, shown);
+  const pickedN = g.items.filter((x) => st.picked.has(x.i)).length;
+  return '<div class="cat-group' + (closed ? " closed" : "") + '" data-cat="' + g.ci + '">' +
+    '<div class="cat-head">' +
+      '<label class="app-check"><input type="checkbox"' +
+        (g.items.length && pickedN === g.items.length ? " checked" : "") +
+        (g.items.length ? "" : " disabled") + ' onchange="toggleDeepCat(' + g.ci + ', this.checked)" /></label>' +
+      '<button type="button" class="cat-toggle" onclick="toggleDeepGroup(' + g.ci + ')" aria-expanded="' + (closed ? "false" : "true") + '">' +
+        "<strong>" + esc(g.label) + "</strong>" +
+        "<small>" + esc(tierGroupMeta(st, g, pickedN)) + "</small>" +
+      "</button>" +
+    "</div>" +
+    (closed ? "" : '<div class="cat-items">' +
+      visible.map((x) => tierRowHtml(x.it, x.i, st.picked.has(x.i), true)).join("") +
+      g.blocked.map(tierBlockedRowHtml).join("") +
+      (g.items.length > shown
+        ? '<div class="btn-row"><button class="btn tiny" onclick="showMoreDeep(' + g.ci + ')">显示更多（还有 ' + (g.items.length - shown) + " 项）</button></div>"
+        : "") +
+    "</div>") +
+  "</div>";
+}
+
+/* 专项清理的分组：只有类别一级的复选框，组内条目只列出供核对。 */
+function specialGroupHtml(st, g) {
+  const closed = st.closed.has(g.cat);
+  const on = st.pickedCats.has(g.cat);
+  return '<div class="cat-group' + (closed ? " closed" : "") + (on ? " picked" : "") + '" data-cat="' + g.ci + '">' +
+    '<div class="cat-head">' +
+      '<label class="app-check"><input type="checkbox"' + (on ? " checked" : "") +
+        (g.items.length ? "" : " disabled") + ' onchange="toggleSpecialCat(' + g.ci + ', this.checked)" /></label>' +
+      '<button type="button" class="cat-toggle" onclick="toggleSpecialGroup(' + g.ci + ')" aria-expanded="' + (closed ? "false" : "true") + '">' +
+        "<strong>" + esc(g.label) + "</strong>" +
+        "<small>" + esc(tierGroupMeta(st, g, 0)) + "</small>" +
+      "</button>" +
+    "</div>" +
+    (closed ? "" : '<div class="cat-items">' +
+      g.items.map((x) => tierRowHtml(x.it, -1, false, false)).join("") +
+      g.blocked.map(tierBlockedRowHtml).join("") +
+    "</div>") +
+  "</div>";
+}
+
+/* 条目行：应用图标、名称、说明、完整路径和大小。行内事件只传序号，路径等动态文字一律 esc()。 */
+function tierRowHtml(it, i, on, withCheck) {
+  const pkg = String(it.package || "");
+  const ic = iconOf(pkg);
+  const recent = Number(it.recent || 0);
+  return '<div class="app-row tier-row' + (on ? " picked" : "") + '"' + (withCheck ? ' data-i="' + i + '"' : "") + ">" +
+    (withCheck
+      ? '<label class="app-check"><input type="checkbox"' + (on ? " checked" : "") +
+        ' onchange="toggleDeepPick(' + i + ', this.checked)" /></label>'
+      : '<span class="app-check"></span>') +
+    '<div class="app-icon" style="--icon-bg:' + ic.color + '">' + esc(ic.ch) + "</div>" +
+    '<div class="app-meta">' +
+      '<div class="app-name">' + esc(pkg ? appName(pkg) : String(it.label || "缓存")) + "</div>" +
+      '<div class="app-pkg">' + esc(it.desc || "") + (it.running === true ? '<span class="tag run">运行中</span>' : "") + "</div>" +
+    "</div>" +
+    '<div class="app-size">' + fmt(it.size || 0) +
+      (recent > 0 ? "<small>近期文件保留 " + fmt(recent) + "</small>" : "") + "</div>" +
+    '<div class="app-path">' + esc(it.path) + "</div>" +
+  "</div>";
+}
+
+/* 不可清理的条目：置灰、复选框禁用，并写明原因。 */
+function tierBlockedRowHtml(it) {
+  const pkg = String(it.package || "");
+  const ic = iconOf(pkg);
+  return '<div class="app-row tier-row muted-row">' +
+    '<label class="app-check"><input type="checkbox" disabled /></label>' +
+    '<div class="app-icon" style="--icon-bg:' + ic.color + '">' + esc(ic.ch) + "</div>" +
+    '<div class="app-meta">' +
+      '<div class="app-name">' + esc(pkg ? appName(pkg) : String(it.label || "缓存")) + "</div>" +
+      '<div class="app-pkg">' + esc(deepBlockReason(it)) + (it.running === true && it.reason !== "app_running" ? " · 应用正在运行" : "") + "</div>" +
+    "</div>" +
+    '<div class="app-size">' + fmt(it.size || 0) + "</div>" +
+    '<div class="app-path">' + esc(it.path) + "</div>" +
+  "</div>";
+}
+
+function pickedTierItems(st, which) {
+  if (which === "special") return st.items.filter((x) => st.pickedCats.has(x.category));
+  return st.items.filter((_, i) => st.picked.has(i));
+}
+
+function pickedTierNames(st) {
+  return st.cats.filter((c) => st.pickedCats.has(c.category)).map((c) => c.label);
+}
+
+function updateTierSummary(which) {
+  const v = TIER_VIEW[which];
+  const st = STATE[which];
+  const btn = document.getElementById(v.btn);
+  const sum = document.getElementById(v.sum);
+  if (!st || !btn || !sum) return;
+  const picked = pickedTierItems(st, which);
+  const total = picked.reduce((a, x) => a + Number(x.size || 0), 0);
+  // busy：正在扫描；cleaning：清理任务在后台执行、等待结果
+  btn.disabled = !st.scanned || st.busy || st.cleaning || picked.length === 0;
+  if (which === "special") {
+    const names = pickedTierNames(st);
+    btn.textContent = "清理所选类别";
+    sum.textContent = names.length
+      ? `已选：${names.join("、")} · ${picked.length} 项，约 ${fmt(total)}`
+      : "未选择类别";
+  } else {
+    btn.textContent = picked.length ? `清理所选（${picked.length} 项，约 ${fmt(total)}）` : "清理所选";
+    sum.textContent = picked.length
+      ? `已选 ${picked.length} / ${st.items.length} 项 · ${fmt(total)}`
+      : (st.items.length ? `共 ${st.items.length} 项可清理，勾选类别前的复选框可全选` : "没有可清理的条目");
+  }
+}
+
+function toggleDeepPick(i, on) {
+  const st = STATE.deep;
+  const it = st.items[i];
+  if (!st.scanned || st.busy || !isCleanableTierItem(it)) return;
+  if (on) st.picked.add(i); else st.picked.delete(i);
+  const box = document.getElementById("deepList");
+  const row = box ? box.querySelector('.app-row[data-i="' + i + '"]') : null;
+  if (row) row.classList.toggle("picked", on);
+  syncDeepHeads();
+  updateTierSummary("deep");
+}
+
+/* 类别前的复选框：选中或取消该类别下全部可清理条目。 */
+function toggleDeepCat(ci, on) {
+  const st = STATE.deep;
+  const g = tierGroups(st)[ci];
+  if (!st.scanned || st.busy || !g || !g.items.length) return;
+  const box = document.getElementById("deepList");
+  g.items.forEach((x) => {
+    if (on) st.picked.add(x.i); else st.picked.delete(x.i);
+    const row = box ? box.querySelector('.app-row[data-i="' + x.i + '"]') : null;
+    if (row) row.classList.toggle("picked", on);
+  });
+  syncDeepHeads();
+  updateTierSummary("deep");
+}
+
+/* 只更新各分组标题（复选框状态和“已选”数量），不重绘列表，滚动位置不会跳。 */
+function syncDeepHeads() {
+  const st = STATE.deep;
+  const box = document.getElementById("deepList");
+  if (!box) return;
+  const groups = tierGroups(st);
+  box.querySelectorAll(".cat-group").forEach((el) => {
+    const g = groups[Number(el.dataset.cat)];
+    if (!g) return;
+    const pickedN = g.items.filter((x) => st.picked.has(x.i)).length;
+    const input = el.querySelector(".cat-head input");
+    if (input) {
+      input.checked = g.items.length > 0 && pickedN === g.items.length;
+      input.indeterminate = pickedN > 0 && pickedN < g.items.length;
+    }
+    const meta = el.querySelector(".cat-toggle small");
+    if (meta) meta.textContent = tierGroupMeta(st, g, pickedN);
+  });
+}
+
+function toggleDeepGroup(ci) { toggleTierGroup("deep", ci); }
+function toggleSpecialGroup(ci) { toggleTierGroup("special", ci); }
+
+function toggleTierGroup(which, ci) {
+  const st = STATE[which];
+  const c = st.cats[ci];
+  if (!c) return;
+  if (st.closed.has(c.category)) st.closed.delete(c.category); else st.closed.add(c.category);
+  rerenderTierList(which);
+}
+
+function showMoreDeep(ci) {
+  const st = STATE.deep;
+  const c = st.cats[ci];
+  if (!c) return;
+  st.shown[c.category] = (st.shown[c.category] || DEEP_PAGE) + DEEP_PAGE;
+  rerenderTierList("deep");
+}
+
+function toggleSpecialCat(ci, on) {
+  const st = STATE.special;
+  const c = st.cats[ci];
+  if (!st.scanned || st.busy || !c) return;
+  if (on && !st.items.some((x) => x.category === c.category)) return;
+  if (on) st.pickedCats.add(c.category); else st.pickedCats.delete(c.category);
+  const box = document.getElementById("specialList");
+  const group = box ? box.querySelector('.cat-group[data-cat="' + ci + '"]') : null;
+  if (group) {
+    group.classList.toggle("picked", on);
+    const input = group.querySelector(".cat-head input");
+    if (input) input.checked = on;
+  }
+  updateTierSummary("special");
+}
+
+function tierCleanToast(res) {
+  const deleted = Number(res.deleted || 0);
+  const failed = Number(res.failed || 0);
+  const rejected = Number(res.rejected || 0);
+  return `${failed || rejected ? "部分完成" : "清理完成"}：已处理 ${deleted} 项 · 失败 ${failed} · 安全拦截 ${rejected} · 释放 ${fmt(res.freed_size || 0)}`;
+}
+
+/* 在后台等待清理结果，成功后重新扫描。paths 只来自当前扫描结果里引擎允许清理的条目。 */
+function waitTierClean(job, which) {
+  return (async () => {
+    try {
+      const res = await waitCleanerResult(job.out, 120000);
+      if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
+      else if (res && res.ok === true) {
+        toast(tierCleanToast(res));
+        await scanTier(which);
+      } else toast("清理仍在后台执行，稍后请重新扫描");
+    } catch (e) {
+      toast(`清理状态读取失败：${String(e && e.message ? e.message : e).slice(0, 45)}`);
+    } finally {
+      STATE[which].cleaning = false;
+      updateTierSummary(which);
+    }
+  })();
+}
+
+async function cleanDeepSelected() {
+  const st = STATE.deep;
+  if (!st.scanned || st.busy || st.cleaning) { toast("请先扫描可清理缓存"); return; }
+  const picked = pickedTierItems(st, "deep");
+  if (!picked.length) { toast("请先勾选要清理的缓存"); return; }
+  const total = picked.reduce((a, x) => a + Number(x.size || 0), 0);
+  if (!confirm(`清理所选 ${picked.length} 项缓存，约 ${fmt(total)}？\n只清理勾选的缓存目录，应用之后会按需重新下载。`)) return;
+  st.cleaning = true;
+  updateTierSummary("deep");
+  try {
+    const job = await runCleaner(picked.map((x) => x.path), DEEP_TIERS);
+    toast("已开始清理，完成后自动重新扫描");
+    await waitTierClean(job, "deep");
+  } catch (e) {
+    st.cleaning = false;
+    toast(String(e && e.message ? e.message : e).slice(0, 60));
+    updateTierSummary("deep");
+  }
+}
+
+/* 聊天媒体删除后无法恢复：先勾选类别，再确认两次，第二次确认框写明类别名称。 */
+async function cleanSpecialSelected() {
+  const st = STATE.special;
+  if (!st.scanned || st.busy || st.cleaning) { toast("请先查看聊天媒体占用"); return; }
+  const names = pickedTierNames(st);
+  const picked = pickedTierItems(st, "special");
+  if (!names.length || !picked.length) { toast("请先勾选要清理的类别"); return; }
+  const total = picked.reduce((a, x) => a + Number(x.size || 0), 0);
+  // 应用正在运行时删除它正在使用的媒体，容易出现破损的聊天记录：在第一次确认时提醒
+  const running = picked.some((x) => x.running === true);
+  if (!confirm(`将清理所选类别：${names.join("、")}\n共 ${picked.length} 项，约 ${fmt(total)}。` +
+    (running ? "\n相关应用正在运行，建议先退出应用后再清理。" : ""))) return;
+  if (!confirm(`再次确认：删除「${names.join("、")}」？\n聊天图片、视频和文件删除后，在聊天中将无法再查看，且无法恢复。`)) return;
+  st.cleaning = true;
+  updateTierSummary("special");
+  try {
+    const job = await runCleaner(picked.map((x) => x.path), "special");
+    toast("已开始清理，完成后自动重新扫描");
+    await waitTierClean(job, "special");
+  } catch (e) {
+    st.cleaning = false;
+    toast(String(e && e.message ? e.message : e).slice(0, 60));
+    updateTierSummary("special");
+  }
+}
+
+/* “深度清理”开关只控制自动清理（一键清理和定时清理）。这里的手动清理不受它影响，
+ * 开关关闭时在卡片顶部提示，并提供开启按钮。 */
+let _deepSwitchBusy = false;
+async function loadDeepSwitch() {
+  if (!Bridge.ready || _deepSwitchBusy) return;
+  _deepSwitchBusy = true;
+  try {
+    const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
+    const d = parseLoose(r.stdout);
+    if (d && d.config && typeof d.config === "object") STATE.config = d.config;
+  } catch (_) { /* 读不到状态时保持上次的显示 */ }
+  finally {
+    _deepSwitchBusy = false;
+    renderDeepNotice();
+  }
+}
+
+function renderDeepNotice() {
+  const banner = document.getElementById("deepOffBanner");
+  if (banner) banner.hidden = !(STATE.config && STATE.config.deep_cleaning === false);
+}
+
+async function enableDeepCleaning() {
+  if (STATE.config && STATE.config.deep_cleaning === true) { renderDeepNotice(); return; }
+  await setConfig("deep_cleaning", true); // 保存并应用后 refreshOverview 会更新 STATE.config
+  renderDeepNotice();
+}
+
 /* ---------- 清理执行 ---------- */
+/* clean_scan 接受的档位：路径只以 base64 传输，档位只允许下面三个固定值。 */
+const CLEAN_TIERS = ["basic", "basic,deep", "special"];
+
 /*
  * 清理放到后台跑：管道前面加 nohup ... & 后立即返回，WebView 不会卡在
  * 长命令上。状态写进临时文件，调用方延迟刷新即可看到结果。
  */
-async function runCleaner(paths) {
+async function runCleaner(paths, tiers) {
   /* The native cleaner consumes newline-delimited paths; reject control chars
    * and overlong inputs before encoding so one filename cannot forge entries. */
   if (paths.some((p) => {
@@ -836,9 +1483,11 @@ async function runCleaner(paths) {
     return "printf '%s' '" + encoded + "' | base64 -d; printf '\\n'";
   }).join("; ");
   const out = cleanerOutPath();
+  // 档位只接受固定值：basic（应用缓存、系统垃圾、残留、文件）、basic,deep（深度清理）、special（专项清理）
+  const tier = CLEAN_TIERS.indexOf(tiers) >= 0 ? tiers : "basic";
   /* set -C 让结果文件以独占方式创建，再由后台任务继承已打开的描述符。 */
   const cmd = "set -C; exec 3>'" + out + "' || exit 1; { " + script + "; } | nohup " +
-    SHELL + " \"" + CTL_SCRIPT + "\" clean_scan apply >&3 2>&1 & exec 3>&-";
+    SHELL + " \"" + CTL_SCRIPT + "\" clean_scan apply " + tier + " >&3 2>&1 & exec 3>&-";
   const started = await execCmd(cmd, 8000);
   if (started.errno !== 0) throw new Error("无法创建清理结果文件");
   return { background: true, out };
@@ -876,21 +1525,29 @@ async function waitCleanerResult(out, timeoutMs = 120000) {
 
 async function cleanSelected() {
   if (!STATE.selected.size) { toast("没有选中应用"); return; }
+  if (STATE.cacheTruncated) { toast("缓存扫描不完整，已阻止清理；请重新扫描"); return; }
   // 拉全量拿完整路径（列表是分页的）
   let full;
   try { full = await scanCmd("cache 0 0 0"); }
   catch (e) { toast(`获取清单失败：${String(e.message || e).slice(0, 50)}`); return; }
 
-  if (full.truncated === true || Number(full.errors || 0) > 0) {
-    toast(`缓存扫描未完整（截断：${full.truncated === true ? "是" : "否"}，读取异常：${Number(full.errors || 0)}），已阻止清理；请检查权限后重试`);
+  // 只有扫描被截断才阻止清理；读取异常只是提示。没有读完的应用不参与清理。
+  if (full.truncated === true) {
+    toast("缓存扫描不完整（达到扫描上限），已阻止清理；请重新扫描后重试");
     return;
   }
-  const picked = (full.items || []).filter((x) => STATE.selected.has(x.package));
+  const errors = Number(full.errors || 0);
+  const chosen = (full.items || []).filter((x) => STATE.selected.has(x.package));
+  const picked = chosen.filter((x) => x.partial !== true);
+  const skipped = chosen.length - picked.length;
   const paths = [];
   picked.forEach((it) => (it.paths || []).forEach((p) => paths.push(p)));
   if (!paths.length) { toast("没有可清理路径"); return; }
   const total = picked.reduce((a, b) => a + Number(b.size || 0), 0);
-  if (!confirm(`清理 ${picked.length} 个应用的缓存，约 ${fmt(total)}？\n只清 cache 目录，不动 files/数据库/媒体。`)) return;
+  const notes = [];
+  if (skipped) notes.push(`${skipped} 个应用的缓存没有读完，本次不清理`);
+  if (errors) notes.push(`扫描时有 ${errors} 处读取异常，结果可能偏少`);
+  if (!confirm(`清理 ${picked.length} 个应用的缓存，约 ${fmt(total)}？\n只清 cache 目录，不动 files/数据库/媒体。${notes.length ? "\n" + notes.join("；") : ""}`)) return;
 
   const btn = document.getElementById("btnCleanSel");
   btn.disabled = true;
@@ -1011,10 +1668,20 @@ async function saveSchedule() {
      else
        sed -i '/^Set_Time2=/d; /^Set_minute2=/d' "$F"
      fi`,
-    `"${SHELL}" "${FILES.timing_sh}" >/dev/null 2>&1`, `echo ok`,
+    `echo ok`,
   ].join("; ");
   const r = await execCmd(cmd, 20000);
-  toast(r.errno === 0 ? "定时已应用" : "保存失败");
+  if (r.errno !== 0) { toast("保存失败"); return; }
+  await applySchedule();
+}
+
+/* 调度脚本归模块所有：写完定时设置后由 autopurge_ctl.sh apply_schedule 重新应用，
+ * 不再直接执行配置目录里的 Timing_Settings.sh。 */
+async function applySchedule() {
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" apply_schedule`, 30000);
+  const d = parseLoose(r.stdout);
+  if (r.errno === 0 && d && d.status === "ok") toast("定时已应用");
+  else toast(`定时应用失败：${String((d && d.message) || r.stderr || "未知原因").slice(0, 60)}`);
   loadSchedule();
 }
 
@@ -1062,28 +1729,60 @@ function setPalette(key) {
 }
 
 /* ---------- 规则 ---------- */
+/* 名单文件按原始行保存：raw 是文件里的每一行（注释、空行原样保留），
+ * lines 是去掉首尾空白的规则，界面上第 k 条规则对应 raw 里的第 ruleAt[k] 行。 */
+function isRuleLine(line) {
+  const t = String(line).trim();
+  return !!t && !t.startsWith("#");
+}
+
+/* 由 raw 重新算出规则列表和行号：增删规则之后调用，raw 是唯一的依据。 */
+function syncRuleIndex(r) {
+  r.lines = [];
+  r.ruleAt = [];
+  r.raw.forEach((line, idx) => {
+    if (!isRuleLine(line)) return;
+    r.lines.push(line.trim());
+    r.ruleAt.push(idx);
+  });
+}
+
 async function loadRuleFile() {
   if (!Bridge.ready) { document.getElementById("ruleList").innerHTML = '<div class="empty">未连接 Root</div>'; return; }
   const path = FILES[STATE.rules.type];
   document.getElementById("rulePath").textContent = path;
   const r = await execCmd(`cat "${path}" 2>/dev/null`, 15000);
-  const lines = String(r.stdout || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  STATE.rules.lines = lines;
-  document.getElementById("ruleState").textContent = `${lines.length} 条`;
+  // 读取失败（文件不存在、无权限或超时）时不允许保存：否则会用空内容覆盖原有的名单文件。
+  STATE.rules.loadFailed = r.errno !== 0;
+  const text = String(r.stdout || "");
+  STATE.rules.raw = text.split(/\r?\n/);
+  STATE.rules.eol = text.includes("\r\n") ? "\r\n" : "\n";
+  syncRuleIndex(STATE.rules);
+  document.getElementById("ruleState").textContent = `${STATE.rules.lines.length} 条`;
   document.getElementById("ruleHint").textContent = STATE.rules.type === "whitelist"
-    ? "白名单对新清理引擎生效；旧版黑名单与 MT 名单组件不读取白名单，请谨慎填写。"
+    ? "白名单里的路径和包名不会被清理。聊天数据库由引擎直接保护，不需要写进白名单。"
     : STATE.rules.type === "mtlist"
-      ? "MT 名单由旧版组件按通配符直接删除；共享存储根目录、.transforms、过宽通配符和用户数据目录（备份、录音、铃声等）会被拦截。"
-      : "黑名单路径由旧版组件清理，不读取白名单，命中即删。指向系统关键目录、共享存储根目录或白名单路径的规则会被自动移除。";
+      ? "MT 名单由引擎执行：每条规则展开后逐条通过保护检查再删除。共享存储根目录、.transforms、过宽通配符和用户数据目录（备份、录音、铃声等）会被拦截。可用“名单预览”查看会删除什么。"
+      : "黑名单由引擎执行：每条规则展开后逐条通过保护检查再删除。指向系统关键目录、共享存储根目录或白名单路径的规则会被拦截。可用“名单预览”查看会删除什么。";
   renderRuleList();
 }
 
 function renderRuleList() {
   const box = document.getElementById("ruleList");
   document.getElementById("ruleCount").textContent = `${STATE.rules.lines.length} 条`;
+  if (STATE.rules.loadFailed) {
+    box.innerHTML = '<div class="empty">名单文件读取失败。读取成功之前不能修改或保存，以免覆盖原有内容；请切换到其他名单后再试。</div>';
+    return;
+  }
   if (!STATE.rules.lines.length) { box.innerHTML = '<div class="empty">暂无规则</div>'; return; }
-  box.innerHTML = STATE.rules.lines.map((l, i) =>
-    `<div class="rule-row"><span>${esc(l)}</span><button class="rule-del" onclick="deleteRuleItem(${i})">×</button></div>`).join("");
+  /* 行内事件只传规则的序号。受保护的规则标出来，保存前需要先删除。 */
+  const type = STATE.rules.type;
+  box.innerHTML = STATE.rules.lines.map((l, i) => {
+    const guarded = type === "mtlist" ? isProtectedMtRule(l) : type === "blacklist" ? isProtectedBlacklistRule(l) : false;
+    return `<div class="rule-row"><span class="rule-text">${esc(l)}</span>` +
+      (guarded ? '<span class="tag l3">受保护</span>' : "") +
+      `<button class="rule-del" onclick="deleteRuleItem(${i})">×</button></div>`;
+  }).join("");
 }
 
 function switchRule(type) {
@@ -1095,6 +1794,7 @@ function switchRule(type) {
 }
 
 function addRuleItem() {
+  if (STATE.rules.loadFailed) { toast("名单文件尚未成功读取，暂不能修改"); return; }
   const inp = document.getElementById("ruleNewPath");
   const v = inp.value.trim();
   if (!v) { toast("请输入路径"); return; }
@@ -1108,9 +1808,21 @@ function addRuleItem() {
     toast("该规则指向系统关键目录或共享存储根目录，已拒绝");
     return;
   }
-  STATE.rules.lines.push(v);
+  // 新规则接在最后一条规则后面；文件末尾的注释块和空行仍留在最后
+  STATE.rules.raw.splice(ruleInsertIndex(STATE.rules), 0, v);
+  syncRuleIndex(STATE.rules);
   inp.value = "";
   renderRuleList();
+}
+
+function ruleInsertIndex(r) {
+  let last = -1;
+  r.raw.forEach((line, idx) => { if (isRuleLine(line)) last = idx; });
+  if (last >= 0) return last + 1;
+  // 文件里还没有规则：放在末尾，但让结尾的空行继续留在最后
+  let at = r.raw.length;
+  while (at > 0 && !r.raw[at - 1].trim()) at--;
+  return at;
 }
 
 function isProtectedMtRule(rule) {
@@ -1131,18 +1843,26 @@ function isProtectedMtRule(rule) {
 function isProtectedBlacklistRule(rule) {
   const v = String(rule || "").trim().replace(/\/+$/, "");
   if (!v) return false;
+  // 去掉结尾的通配符、点和斜杠后只剩共享存储根目录的规则（/data/media/0/*、/data/media/0/..* 等）按根目录本身处理
   const rootWide = v.replace(/\*+$/, "").replace(/\.+$/, "").replace(/\/+$/, "");
   if (["", "/data/media/0", "/storage/emulated/0", "/sdcard"].includes(rootWide)) return true;
-  return /^\/(system|vendor|product|odm|oem|apex|metadata|proc|sys|dev|data\/(adb|system|misc|app|dalvik-cache))($|\/)/.test(v) ||
-    /^\/([^/]*\/)?[^/]*\*/.test(v);
+  if (/^\/(system|vendor|product|odm|oem|apex|metadata|proc|sys|dev|data\/(adb|system|misc|app|dalvik-cache))($|\/)/.test(v)) return true;
+  // 通配符位于前两段路径（/*、/data/*）时可能整体命中系统目录，算过宽；
+  // 从第三段开始（如默认名单的 /data/data/*/cache/*）只是落到目录内部，可以保存。
+  return v.split("/").slice(1, 3).some((seg) => seg.includes("*"));
 }
 
 function deleteRuleItem(i) {
-  STATE.rules.lines.splice(i, 1);
+  const r = STATE.rules;
+  if (!Number.isInteger(i) || i < 0 || i >= r.lines.length) return;
+  // 删掉这条规则在文件里的原始行，注释和空行不动
+  r.raw.splice(r.ruleAt[i], 1);
+  syncRuleIndex(r);
   renderRuleList();
 }
 
 async function saveRuleFile() {
+  if (STATE.rules.loadFailed) { toast("名单文件尚未成功读取，暂不能保存，以免覆盖原有内容"); return; }
   if (STATE.rules.type === "mtlist" && STATE.rules.lines.some(isProtectedMtRule)) {
     toast("MT 名单包含受保护规则，请先移除再保存");
     return;
@@ -1152,10 +1872,80 @@ async function saveRuleFile() {
     return;
   }
   const path = FILES[STATE.rules.type];
-  const content = STATE.rules.lines.join("\n") + "\n";
-  const b64 = btoa(unescape(encodeURIComponent(content)));
+  // 原样写回文件里的每一行：注释和空行都保留，只在末尾补上换行
+  let content = STATE.rules.raw.join(STATE.rules.eol);
+  if (content && !content.endsWith("\n")) content += STATE.rules.eol;
+  let b64;
+  try { b64 = btoa(unescape(encodeURIComponent(content))); }
+  catch (_) { toast("保存失败：文件里有无法编码的字符"); return; }
   const r = await execCmd(`printf '%s' '${b64}' | base64 -d > "${path}"`, 15000);
   toast(r.errno === 0 ? "已保存" : "保存失败");
+}
+
+/* ---------- 名单预览 ---------- */
+/* scan lists 只预演：列出黑名单和 MT 名单会删除什么、多大，以及被保护规则拦下的条目。 */
+const LIST_CATEGORY_NAMES = { blacklist: "黑名单", mtlist: "MT 名单" };
+const LIST_BLOCK_REASONS = {
+  protected_path: "受保护的路径",
+  app_data_root: "应用数据根目录",
+  unknown_package: "无法识别所属应用",
+  whitelisted: "已在白名单",
+  app_running: "应用正在运行，关闭后可清理",
+  scan_incomplete: "扫描不完整",
+  unreadable: "无法读取",
+  too_large: "目录过大，未统计完整",
+  covered: "已被上级目录覆盖",
+};
+
+function listBlockReason(x) {
+  const key = String(x && x.reason || "");
+  return Object.prototype.hasOwnProperty.call(LIST_BLOCK_REASONS, key) ? LIST_BLOCK_REASONS[key] : "暂不可清理";
+}
+
+function listPreviewRowHtml(x) {
+  const blocked = x.status !== "would_delete";
+  const cat = String(x.category || "");
+  const name = Object.prototype.hasOwnProperty.call(LIST_CATEGORY_NAMES, cat) ? LIST_CATEGORY_NAMES[cat] : cat;
+  return '<div class="app-row list-row' + (blocked ? " muted-row" : "") + '">' +
+    '<div class="app-meta">' +
+      '<div class="app-name"><span class="tag">' + esc(name || "名单") + "</span></div>" +
+      '<div class="app-pkg">' + (blocked ? "已拦截 · " + esc(listBlockReason(x)) : "将删除") + "</div>" +
+    "</div>" +
+    '<div class="app-size">' + fmt(x.size || 0) + "</div>" +
+    '<div class="app-path">' + esc(x.path) + "</div>" +
+  "</div>";
+}
+
+async function loadListPreview() {
+  if (!Bridge.ready) { toast("未连接 Root"); return; }
+  const btn = document.getElementById("btnListPreview");
+  const box = document.getElementById("listPreviewList");
+  const hint = document.getElementById("listPreviewHint");
+  const state = document.getElementById("listPreviewState");
+  if (!btn || !box || btn.disabled) return;
+  btn.disabled = true;
+  box.innerHTML = '<div class="empty">正在扫描名单…</div>';
+  if (hint) hint.textContent = "预演黑名单和 MT 名单，只统计不删除";
+  try {
+    const d = await scanCmd("lists", 90000);
+    const items = (Array.isArray(d.items) ? d.items : []).filter((x) => x && typeof x === "object");
+    // 先列出会删除的条目，再列出被拦截的条目
+    const would = items.filter((x) => x.status === "would_delete");
+    const blocked = items.filter((x) => x.status !== "would_delete");
+    const bytes = would.reduce((a, x) => a + num(x.size, 0), 0);
+    const total = (Array.isArray(d.categories) ? d.categories : []).reduce((a, c) => a + num(c.count, 0), 0);
+    if (state) state.textContent = `删除 ${would.length} 项 · 拦截 ${blocked.length} 项`;
+    box.innerHTML = would.concat(blocked).map(listPreviewRowHtml).join("") || '<div class="empty">名单里没有可删除的条目</div>';
+    if (hint) hint.textContent = `将删除 ${would.length} 项，约 ${fmt(bytes)}` +
+      (blocked.length ? ` · ${blocked.length} 项被保护规则拦截` : "") +
+      (total > would.length ? ` · 条目较多，仅列出其中 ${would.length} 项` : "");
+  } catch (e) {
+    if (state) state.textContent = "预览失败";
+    if (hint) hint.textContent = "预览失败：" + String(e && e.message ? e.message : e).slice(0, 100);
+    box.innerHTML = '<div class="empty">暂时无法预览名单</div>';
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /* ---------- 排除应用 ---------- */
@@ -1189,30 +1979,190 @@ async function resetStats() {
   refreshOverview();
 }
 
-/* ---------- 清理触发 ---------- */
-async function triggerCleanup(mode, btnId) {
-  if (!Bridge.ready) { toast("未连接 Root"); return; }
-  const btn = document.getElementById(btnId);
-  if (btn) btn.disabled = true;
+/* ---------- 一键清理的预览（概览） ---------- */
+/* run_clean 只统计不删除，约 3 秒。同一时刻只跑一次，结果缓存 30 秒；
+ * 清理进行期间不再预演，避免和清理任务抢同一把锁。 */
+const ONETAP = { busy: false, at: 0, data: null, error: "", running: false };
+const ONETAP_CACHE_MS = 30000;
+
+async function loadOneTapPreview(force) {
+  if (!Bridge.ready || ONETAP.busy || ONETAP.running) return;
+  if (!force && ONETAP.data && Date.now() - ONETAP.at < ONETAP_CACHE_MS) return;
+  ONETAP.busy = true;
+  ONETAP.error = "";
+  renderOneTapPreview();
   try {
-    // 后台执行，立即返回；结果文件由 root 独占创建，用完即删
-    const out = cleanerOutPath();
-    const started = await execCmd(`set -C; exec 3>'${out}' || exit 1; nohup ${SHELL} "${CTL_SCRIPT}" clean ${mode} >&3 2>&1 & exec 3>&-`, 8000);
+    const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" run_clean`, 60000);
+    const d = parseLoose(r.stdout);
+    if (r.errno === 0 && d && d.ok === true) {
+      ONETAP.data = d;
+      ONETAP.at = Date.now();
+    } else {
+      ONETAP.data = null;
+      ONETAP.error = d && d.error === "already_running" ? "already_running" : "failed";
+    }
+  } catch (e) {
+    ONETAP.data = null;
+    ONETAP.error = "failed";
+  } finally {
+    ONETAP.busy = false;
+    renderOneTapPreview();
+  }
+}
+
+function renderOneTapPreview() {
+  const total = document.getElementById("otTotal");
+  const list = document.getElementById("otCats");
+  const hint = document.getElementById("otHint");
+  const btn = document.getElementById("otCleanBtn");
+  const refresh = document.getElementById("otRefreshBtn");
+  const heroBtn = document.getElementById("ovCleanBtn");
+  if (!total || !list || !hint || !btn) return;
+  if (ONETAP.running) {
+    btn.disabled = true;
+    btn.textContent = "正在清理…";
+    if (refresh) refresh.disabled = true;
+    if (heroBtn) heroBtn.disabled = true;
+    return;
+  }
+  btn.textContent = "立即清理";
+  if (heroBtn) heroBtn.disabled = false;
+  if (refresh) refresh.disabled = ONETAP.busy;
+  const d = ONETAP.data;
+  if (ONETAP.busy || !d) {
+    total.textContent = "—";
+    // 预演进行中不能清理（会和预演抢锁）；预演失败不影响清理本身
+    btn.disabled = ONETAP.busy;
+    if (ONETAP.busy) {
+      list.innerHTML = '<div class="empty">正在扫描可清理内容…</div>';
+      hint.textContent = "预览只统计大小，不会删除任何文件";
+    } else {
+      list.innerHTML = "";
+      hint.textContent = ONETAP.error === "already_running"
+        ? "已有清理任务在运行，稍后点“重新扫描”"
+        : "预览失败，点“重新扫描”重试";
+    }
+    return;
+  }
+  btn.disabled = false;
+  total.textContent = fmt(d.total_bytes || 0);
+  // 类别明细最多 8 行，沿用引擎给出的顺序（大的在前）
+  list.innerHTML = oneTapRows(Array.isArray(d.categories) ? d.categories.slice(0, 8) : [], "没有可清理的内容");
+  const bytes = Number(d.total_bytes || 0);
+  hint.textContent = (bytes > 0 ? `共 ${Number(d.total_items || 0)} 项可清理 · 点“立即清理”执行` : "当前没有可清理的内容") +
+    (d.cache_truncated === true || d.deep_truncated === true ? " · 扫描不完整，结果可能偏少" : "");
+}
+
+/* 引擎摘要里的类别明细：名称 + 大小，一行一个类别 */
+function oneTapRows(cats, emptyText) {
+  return (cats || []).map((c) =>
+    '<div class="ot-row"><span>' + esc(c.label || c.category || "") + '</span><strong>' + fmt(c.size || 0) + '</strong></div>'
+  ).join("") || `<div class="empty">${esc(emptyText)}</div>`;
+}
+
+/* ---------- 清理触发 ---------- */
+/* 一键清理：后台执行 clean，立即返回；结果文件由 root 独占创建，用完即删。
+ * 结果文件写好后再读 clean_status，按类别显示实际释放的大小。 */
+async function triggerCleanup(mode) {
+  if (!Bridge.ready) { toast("未连接 Root"); return; }
+  if (ONETAP.running) { toast("已有清理任务运行中，请稍候"); return; }
+  // 模式只接受固定值，不把任何外部输入拼进命令行
+  const safeMode = mode === "all" ? "all" : "manual";
+  ONETAP.running = true;
+  const resultBox = document.getElementById("otResult");
+  if (resultBox) resultBox.hidden = true;
+  renderOneTapPreview();
+  let out;
+  try {
+    out = cleanerOutPath();
+    const started = await execCmd(`set -C; exec 3>'${out}' || exit 1; nohup ${SHELL} "${CTL_SCRIPT}" clean ${safeMode} >&3 2>&1 & exec 3>&-`, 8000);
     if (started.errno !== 0) throw new Error("无法创建清理结果文件");
     toast("清理已在后台开始");
-    (async () => {
-      let res = null;
-      for (let i = 0; i < 30 && !res; i++) { await sleep(1000); res = await readCleanerResult(out); }
-      if (res) await execCmd(`rm -f '${out}'`, 5000);
-      if (res) toast(`完成：${res.run_files || 0} 文件，释放 ${fmt((res.freed_kb || 0) * 1024)}`);
-      else toast("清理仍在后台执行");
-      if (btn) btn.disabled = false;
-      refreshOverview(true);
-    })();
   } catch (e) {
-    toast(String(e.message || e).slice(0, 60));
-    if (btn) btn.disabled = false;
+    ONETAP.running = false;
+    renderOneTapPreview();
+    toast(String(e && e.message ? e.message : e).slice(0, 60));
+    return;
   }
+  (async () => {
+    try {
+      const res = await waitOneTapResult(out, 120000);
+      if (res && res.status === "already_running") toast("已有清理任务运行，本次未重复执行");
+      else if (res && res.status === "ok") {
+        showOneTapResult(res, await fetchCleanStatusDone());
+        toast("清理完成");
+      } else toast("清理仍在后台执行");
+    } catch (e) {
+      toast(`清理状态读取失败：${String(e && e.message ? e.message : e).slice(0, 45)}`);
+    } finally {
+      ONETAP.running = false;
+      ONETAP.at = 0; // 清理过一次，旧的预览作废
+      renderOneTapPreview();
+      refreshOverview(true);
+      loadOneTapPreview(true);
+    }
+  })();
+}
+
+/* 清理结束后读取按类别的结果。summary 缺失或格式不对时，由调用方回退到结果文件里的数字。 */
+async function fetchCleanStatus() {
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" clean_status`, 10000);
+  const d = parseLoose(r.stdout);
+  return r.errno === 0 && d && typeof d === "object" ? d : null;
+}
+
+/* 结果文件写出之后，状态文件可能还要过几毫秒才变成 done：短暂重试，等不到就交给调用方回退。 */
+async function fetchCleanStatusDone() {
+  let d = null;
+  for (let i = 0; i < 4; i++) {
+   d = await fetchCleanStatus();
+    if (!d || d.status === "done") return d;
+   await sleep(400);
+  }
+  return d;
+}
+
+/* 等待一键清理的结果文件。clean 拿不到锁时写入的是 status:"already_running"，
+ * 这也是最终结果，要立即结束等待并删掉结果文件，而不是一直等到超时。 */
+async function waitOneTapResult(out, timeoutMs = 120000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const r = await execCmd(`cat ${out} 2>/dev/null`, 8000);
+    const result = parseLoose(r.stdout);
+    if (result && typeof result === "object" && (typeof result.status === "string" && result.status || result.ok === true)) {
+      await execCmd(`rm -f '${out}'`, 5000);
+      return result;
+    }
+    await sleep(1000);
+  }
+  return null;
+}
+
+function showOneTapResult(res, status) {
+  const box = document.getElementById("otResult");
+  if (!box) return;
+  const s = status && status.summary;
+  const summary = status && status.status === "done" && s && typeof s === "object" &&
+    s.ok !== false && Array.isArray(s.categories) ? s : null;
+  let rows;
+  let total;
+  let failed = 0;
+  let rejected = 0;
+  if (summary) {
+    total = Number(summary.total_bytes);
+    if (!isFinite(total)) total = summary.categories.reduce((a, c) => a + Number(c.size || 0), 0);
+    failed = Number(summary.failed || 0);
+    rejected = Number(summary.rejected || 0);
+    rows = oneTapRows(summary.categories, "本次没有可统计的类别");
+  } else {
+    // clean_status 没有给出明细：用结果文件里的实际释放量
+    total = Number(res.freed_bytes || 0);
+    rows = '<div class="ot-row"><span>' + Number(res.run_files || 0) + ' 个文件 · ' + Number(res.run_dirs || 0) +
+      ' 个目录</span><strong>' + fmt(total) + '</strong></div><div class="ot-note">按类别的明细暂不可用</div>';
+  }
+  box.innerHTML = '<div class="ot-result-head"><strong>本次清理释放</strong><span>' + fmt(total) + '</span></div>' + rows +
+    (failed || rejected ? `<div class="ot-note">失败 ${failed} 项 · 安全拦截 ${rejected} 项，详情见日志</div>` : "");
+  box.hidden = false;
 }
 
 /* ---------- 诊断 ---------- */
@@ -1222,6 +2172,7 @@ async function retryBridge() {
     document.getElementById("bridgeBanner").hidden = true;
     toast("已连接");
     refreshOverview();
+    loadOneTapPreview();
   } else {
     toast("仍未检测到 Root 桥接");
   }
@@ -1240,9 +2191,12 @@ window.addEventListener("DOMContentLoaded", () => {
     document.getElementById("bridgeTitle").textContent = "预览模式：未检测到 Root 桥接";
     document.getElementById("bridgeDetail").textContent = "请在 KernelSU / APatch 的模块 WebUI 里打开本页面。";
     document.getElementById("topStatus").innerHTML = '<i class="dot off"></i><span>预览</span>';
+    const otList = document.getElementById("otCats");
+    if (otList) otList.innerHTML = '<div class="empty">未连接 Root 桥接，无法预览</div>';
   } else {
     banner.hidden = true;
     refreshOverview();
+    loadOneTapPreview();
   }
   const p = prefsGet();
   markSeg("#themeSeg", p.theme || "auto");

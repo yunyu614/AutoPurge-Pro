@@ -25,6 +25,8 @@ MTLIST="$LIST_DIR/MT.conf"
 CLEAR_LOG="$CONFIG_DIR/Clear.log"
 HISTORY_LOG="$CONFIG_DIR/History_Files.log"
 FILE_PATHS_CONF="$CONFIG_DIR/FilePaths.conf"
+CAT_STATS="$CONFIG_DIR/CategoryStats.conf"
+CLEAN_SUMMARY="$CONFIG_DIR/Cleanup_summary.json"
 COUNTER_FILE="$CONFIG_DIR/Counter"
 STATS_JSON="$CONFIG_DIR/Stats.json"
 CLEAN_STATE="$CONFIG_DIR/Cleanup.state"
@@ -34,6 +36,12 @@ CLEAN_LOCK="$CONFIG_DIR/.cleanup.lock"
 CLEAN_TASK_LOCK="$CONFIG_DIR/.cleanup-task.lock"
 
 export LD_LIBRARY_PATH="$MODDIR/lib:$LD_LIBRARY_PATH"
+
+ENGINE="$MODDIR/engine/autopurge_scan"
+DEEP_RULES="$MODDIR/engine/rules/deep_paths.conf"
+RUN_FREED_BYTES=0
+RUN_REMOVED=0
+RUN_BEFORE_LINES=0
 
 # ---------------------------------------------------------------- 基础工具
 
@@ -104,11 +112,14 @@ set_conf_val() {
     # $1=key $2=value $3=file；仅允许白名单键和值，临时文件替换避免半写入。
     local key="$1" value="$2" file="$3" tmp
     case "$key" in
-        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning)
+        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning|deep_cleaning|engine_lists|screen_off_cleaning)
             case "$value" in true|false) ;; *) return 1 ;; esac
             ;;
         log_purge_size)
             case "$value" in 512K|1M|2M|5M|10M) ;; *) return 1 ;; esac
+            ;;
+        low_storage_percent)
+            case "$value" in 0|5|10|15|20|30|40|50) ;; *) return 1 ;; esac
             ;;
         *) return 1 ;;
     esac
@@ -330,6 +341,11 @@ blacklist_rule_remove_reason() {
     normalize_storage_path "$rule"
     rule="${NORMALIZED_PATH%/}"
     rule_is_storage_root_wide "$rule" && { RULE_REASON="共享存储根目录"; return 0; }
+    # 根目录下以两个点开头的隐藏文件通配，范围过宽，界面也会拒绝保存这一条
+    # 引号里的模式按字面比较：只匹配这两条规则本身，不会连带其它以点开头的路径。
+    case "$rule" in
+        '/data/media/0/..*'|'/data/media/0/.*') RULE_REASON="过宽的隐藏文件通配"; return 0 ;;
+    esac
     case "$rule" in
         /system|/system/*|/vendor|/vendor/*|/product|/product/*|/odm|/odm/*|/oem|/oem/*|\
 /apex|/apex/*|/metadata|/metadata/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|\
@@ -387,6 +403,35 @@ sanitize_mt_list() {
 
 sanitize_black_list() {
     sanitize_rule_file "$BLACKLIST" blacklist_rule_remove_reason "黑名单"
+}
+
+# 旧版默认白名单把微信、QQ、Telegram 的整个数据目录列为不清理，深度清理对这些应用就会失效。
+# 聊天数据库现在由引擎直接保护，所以升级时移除这几条来自旧模板的条目；用户自己添加的条目不动。
+migrate_whitelist_once() {
+    local stamp="$CONFIG_DIR/.whitelist_migrate.stamp" line entry kept="" changed=0 tmp
+    [ -f "$WHITELIST" ] || return 0
+    [ -f "$stamp" ] && return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        entry=$(printf '%s' "$line" | tr -d ' \t\r')
+        entry="${entry%/}"
+        case "$entry" in
+            /data/data/com.tencent.mm/MicroMsg|/data/data/com.tencent.mm/databases|/data/data/com.tencent.mm/shared_prefs|\
+/data/data/com.tencent.mobileqq|/data/data/org.telegram.messenger|/data/data/com.whatsapp)
+                log_event "$CLEAR_LOG" "[白名单] 已移除旧模板条目（聊天数据库由引擎直接保护）: $line"
+                changed=1
+                continue ;;
+        esac
+        kept="$kept$line
+"
+    done < "$WHITELIST"
+    printf 'done\n' > "$stamp" 2>/dev/null
+    [ "$changed" -eq 1 ] || return 0
+    tmp="$WHITELIST.migrate.$$"
+    printf '%s' "$kept" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 644 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$WHITELIST" || rm -f "$tmp"
+    load_whitelist_paths
+    return 0
 }
 
 # 名单和白名单自上次迁移后都没有变化时跳过逐行比较，避免每条命令都做完整扫描。
@@ -531,6 +576,18 @@ log_purge_size=2M
 apk_cleaning=true
 module_residue_cleaning=true
 blacklist_cleaning=true
+
+// 深度清理：处理可重新下载的应用缓存（网页、广告、插件与离线资源）
+deep_cleaning=true
+
+// 用引擎执行黑名单和 MT 名单（先预演、逐条过保护规则，再删除）
+engine_lists=true
+
+// 熄屏 10 分钟后自动清理（两次至少间隔 6 小时）
+screen_off_cleaning=true
+
+// 可用空间低于这个百分比时自动清理（0 表示关闭）
+low_storage_percent=10
 EOF_MAINCONF
         chmod 644 "$init_tmp" 2>/dev/null
         mv -f "$init_tmp" "$MAIN_CONF" || rm -f "$init_tmp"
@@ -538,6 +595,15 @@ EOF_MAINCONF
     if ! grep -qE "^[[:space:]]*master_switch[[:space:]]*=" "$MAIN_CONF" 2>/dev/null; then
         set_conf_val master_switch true "$MAIN_CONF" || echo "master_switch=true" >> "$MAIN_CONF"
     fi
+    # 升级后补齐新增的开关；已有配置不覆盖。
+    local new_key
+    for new_key in deep_cleaning engine_lists screen_off_cleaning low_storage_percent; do
+        if ! grep -qE "^[[:space:]]*$new_key[[:space:]]*=" "$MAIN_CONF" 2>/dev/null; then
+            new_value=true
+            [ "$new_key" = "low_storage_percent" ] && new_value=10
+            set_conf_val "$new_key" "$new_value" "$MAIN_CONF" || echo "$new_key=$new_value" >> "$MAIN_CONF"
+        fi
+    done
 
     if [ ! -f "$COUNTER_FILE" ]; then
         init_tmp="$COUNTER_FILE.init.$$"
@@ -565,6 +631,7 @@ EOF_PATHS
     ensure_timing_conf
     load_whitelist_paths
     sanitize_rule_lists
+    migrate_whitelist_once
 
     if [ ! -f "$STATS_JSON" ]; then
         init_tmp="$STATS_JSON.init.$$"
@@ -586,19 +653,145 @@ EOF_STATS
     fi
 }
 
-sync_module_prop() {
-    local prop="$MODDIR/module.prop"
-    [ -f "$prop" ] || return 0
-    local master dirs files last_time status_tag
+# ---------------------------------------------------------------- 引擎清理
+# 引擎负责应用缓存、系统垃圾和深度规则库的扫描与删除，并按类别汇报实际释放的字节数。
+# 统计不再依赖 df 差值：那个数值会把其它应用的活动也算进来。
+
+engine_tiers() {
+    # 一键清理处理到哪一档。$1=auto 表示定时任务：深度清理每天最多自动执行一次，
+    # 否则应用就要反复重新下载被清掉的资源。手动清理不受这个限制。
+    local deep today last
+    deep=$(get_conf_val deep_cleaning "$MAIN_CONF" "true")
+    [ "$deep" = "true" ] || { printf 'basic'; return 0; }
+    if [ "${1:-}" = "auto" ]; then
+        today=$(date '+%Y-%m-%d')
+        last=$(cat "$CONFIG_DIR/Last_deep_run" 2>/dev/null | tr -d ' \r\n')
+        [ "$last" = "$today" ] && { printf 'basic'; return 0; }
+    fi
+    printf 'basic,deep'
+}
+
+json_num() {
+    # $1=JSON 文本 $2=数值字段名：取最后一次出现的值，没有则输出 0
+    local v
+    v=$(printf '%s' "$1" | tr '\n' ' ' | sed -n "s/.*\"$2\":\([0-9][0-9]*\).*/\1/p" | tail -n1)
+    case "$v" in ''|*[!0-9]*) v=0 ;; esac
+    printf '%s' "$v"
+}
+
+cat_stat_add() {
+    # $1=类别 $2=字节 $3=条目数：按类别累计，文件格式 类别=字节:条目
+    local tmp="$CAT_STATS.tmp.$$"
+    awk -v c="$1" -v b="$2" -v n="$3" -F= '
+        BEGIN { found = 0 }
+        NF >= 2 && $1 == c {
+            split($2, a, ":")
+            if (a[1] !~ /^[0-9]+$/) a[1] = 0
+            if (a[2] !~ /^[0-9]+$/) a[2] = 0
+            printf "%s=%d:%d\n", $1, a[1] + b, a[2] + n
+            found = 1
+            next
+        }
+        NF >= 2 { print }
+        END { if (!found) printf "%s=%d:%d\n", c, b, n }
+    ' "$CAT_STATS" > "$tmp" 2>/dev/null || : > "$tmp"
+    chmod 644 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$CAT_STATS"
+}
+
+cat_stats_apply() {
+    # $1=引擎输出的 JSON 摘要 $2=日志标签：把各类别的结果写入累计统计和 Clear.log
+    local json="$1" tag="$2" entry cat bytes count failed
+    printf '%s' "$json" | grep -o '{"category":"[^"]*","label":"[^"]*","size":[0-9]*,"count":[0-9]*,"failed":[0-9]*}' |
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        cat=$(printf '%s' "$entry" | sed -n 's/.*"category":"\([^"]*\)".*/\1/p')
+        bytes=$(json_num "$entry" size)
+        count=$(json_num "$entry" count)
+        failed=$(json_num "$entry" failed)
+        [ "$count" -gt 0 ] || continue
+        cat_stat_add "$cat" "$bytes" "$count"
+        log_event "$CLEAR_LOG" "[$tag] ${cat}: ${count} 项, ${bytes} 字节, 失败 ${failed}"
+    done
+}
+
+cat_stats_json() {
+    # 把按类别的累计统计输出成 JSON 对象
+    local first=1 line cat bytes
+    printf '{'
+    [ -f "$CAT_STATS" ] || : > "$CAT_STATS"
+    cat "$CAT_STATS" 2>/dev/null | while IFS= read -r line; do
+        case "$line" in ''|*[!a-z_=0-9:]*) continue ;; esac
+        cat=${line%%=*}
+        bytes=${line#*=}
+        bytes=${bytes%%:*}
+        case "$cat" in ''|*[!a-z_]*) continue ;; esac
+        case "$bytes" in ''|*[!0-9]*) continue ;; esac
+        [ "$first" -eq 1 ] || printf ','
+        first=0
+        printf '"%s":%s' "$cat" "$bytes"
+    done < "$CAT_STATS" 2>/dev/null
+    printf '}'
+}
+
+engine_runclean() {
+    # $1=apply 时真正清理，否则只统计可清理的大小；$2=auto 表示来自定时任务。
+    local flag="" tiers rc
+    [ "$1" = "apply" ] && flag="--apply"
+    if [ ! -x "$ENGINE" ]; then
+        echo '{"ok":false,"error":"engine_missing"}'
+        return 1
+    fi
+    tiers=$(engine_tiers "${2:-}")
+    "$ENGINE" runclean $flag --tier "$tiers" --deep-rules "$DEEP_RULES" \
+        --rules "$MODDIR/engine/rules/system_paths.conf" --whitelist "$WHITELIST"
+    rc=$?
+    if [ "$1" = "apply" ] && [ $rc -eq 0 ] && [ "$tiers" = "basic,deep" ]; then
+        date '+%Y-%m-%d' > "$CONFIG_DIR/Last_deep_run" 2>/dev/null
+    fi
+    return $rc
+}
+
+engine_lists() {
+    # $1=apply|dry $2=blacklist|mtlist：用引擎预演或执行一份用户名单
+    local flag="" list category
+    [ "$1" = "apply" ] && flag="--apply"
+    if [ "$2" = "mtlist" ]; then list="$MTLIST"; category="mtlist"; else list="$BLACKLIST"; category="blacklist"; fi
+    if [ ! -f "$list" ] || [ ! -x "$ENGINE" ]; then
+        echo "{\"ok\":true,\"dry_run\":true,\"total_size\":0,\"freed_size\":0,\"removed\":0,\"failed\":0,\"blocked\":0,\"categories\":[]}"
+        return 0
+    fi
+    "$ENGINE" lists --list "$list" --category "$category" $flag --whitelist "$WHITELIST" --limit 200
+}
+
+sync_module_status() {
+    # 管理器里显示的模块说明：KernelSU 用官方的配置项覆盖说明，不再改写 module.prop 文件。
+    local master dirs files last_time status_tag desc ksud
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     dirs=$(counter_get "目录")
     files=$(counter_get "文件")
     last_time=$(stats_time_field "等待首次清理")
     status_tag="🟢运行中"
     [ "$master" = "false" ] && status_tag="⏸️已暂停"
-    sed -i "s|^author=.*|author=liancan|g" "$prop"
-    sed -i "s#^description=.*#description=[$status_tag] 累计清理: ${files}个文件 / ${dirs}个目录 | 上次清理: ${last_time} | 作者: liancan#g" "$prop"
+    desc="[$status_tag] 累计清理: ${files}个文件 / ${dirs}个目录 | 上次清理: ${last_time} | 作者: liancan"
+    ksud=/data/adb/ksu/bin/ksud
+    if [ -x "$ksud" ] && KSU_MODULE=Clear_Rubbish "$ksud" module config list >/dev/null 2>&1; then
+        KSU_MODULE=Clear_Rubbish "$ksud" module config set override.description "$desc" >/dev/null 2>&1
+        return 0
+    fi
+    # 不是 KernelSU 时沿用旧办法：改写 module.prop 里的说明
+    local prop="$MODDIR/module.prop"
+    [ -f "$prop" ] || return 0
+    awk -v d="$desc" '
+        /^description=/ { if (!done) print "description=" d; done = 1; next }
+        { print }
+        END { if (!done) print "description=" d }
+    ' "$prop" > "$prop.tmp.$$" 2>/dev/null && mv -f "$prop.tmp.$$" "$prop" || rm -f "$prop.tmp.$$"
 }
+
+# 兼容旧名字
+sync_module_prop() { sync_module_status; }
+
 
 # ---------------------------------------------------------------- 清理 helpers
 
@@ -741,62 +934,84 @@ do_cleanup() {
         fi
     fi
 
-    local blacklist_sw mt_sw
+    local blacklist_sw mt_sw engine_lists_sw
     blacklist_sw=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
     mt_sw=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
+    engine_lists_sw=$(get_conf_val "engine_lists" "$MAIN_CONF" "true")
 
-    local before_dirs before_files before_lines before_avail
+    local before_dirs before_files before_avail
     before_dirs=$(counter_get "目录")
     before_files=$(counter_get "文件")
-    before_lines=$(wc -l < "$CLEAR_LOG" 2>/dev/null | tr -d ' ')
-    case "$before_lines" in ''|*[!0-9]*) before_lines=0 ;; esac
     before_avail=$(df -k /data 2>/dev/null | tail -n1 | awk '{print $4}')
     case "$before_avail" in ''|*[!0-9]*) before_avail=0 ;; esac
 
-    local run_files=0 run_dirs=0
+    local result
+    RUN_FREED_BYTES=0
+    RUN_REMOVED=0
 
-    chmod 755 "$MODDIR/bin/TimingClear" "$MODDIR/bin/MTClear" 2>/dev/null
+    chmod 755 "$ENGINE" "$MODDIR/bin/TimingClear" "$MODDIR/bin/MTClear" 2>/dev/null
 
     if [ "$mode" = "mt" ]; then
-        local mt_out
-        mt_out=$("$MODDIR/bin/MTClear" 2>&1)
-        log_mt_output "$mt_out" 1
-        local mt_hits
-        mt_hits=$(printf '%s\n' "$mt_out" | grep -c "已清理:")
-        case "$mt_hits" in ''|*[!0-9]*) mt_hits=0 ;; esac
-        if [ "$mt_hits" -gt 0 ]; then
-            counter_set "$before_dirs" "$((before_files + mt_hits))"
+        if [ "$engine_lists_sw" = "true" ]; then
+            result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
+        else
+            local mt_out
+            mt_out=$("$MODDIR/bin/MTClear" 2>&1)
+            log_mt_output "$mt_out" 1
         fi
     else
-        [ "$blacklist_sw" = "true" ] && [ -x "$MODDIR/bin/TimingClear" ] && "$MODDIR/bin/TimingClear" >/dev/null 2>&1
-        if [ "$mode" = "manual" ] || [ "$mt_sw" = "true" ]; then
-            if [ -x "$MODDIR/bin/MTClear" ]; then
-                local mt_out_all
-                mt_out_all=$("$MODDIR/bin/MTClear" 2>&1)
-                log_mt_output "$mt_out_all" 0
+        if [ "$engine_lists_sw" = "true" ]; then
+            # 名单交给引擎执行：先逐条过保护规则，再删除，并按类别记录结果。
+            if [ "$blacklist_sw" = "true" ]; then
+                result=$(engine_lists apply blacklist) && engine_accumulate "$result" "黑名单"
+            fi
+            if [ "$mode" = "manual" ] || [ "$mt_sw" = "true" ]; then
+                result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
+            fi
+        else
+            [ "$blacklist_sw" = "true" ] && [ -x "$MODDIR/bin/TimingClear" ] && "$MODDIR/bin/TimingClear" >/dev/null 2>&1
+            if [ "$mode" = "manual" ] || [ "$mt_sw" = "true" ]; then
+                if [ -x "$MODDIR/bin/MTClear" ]; then
+                    local mt_out_all
+                    mt_out_all=$("$MODDIR/bin/MTClear" 2>&1)
+                    log_mt_output "$mt_out_all" 0
+                fi
             fi
         fi
+        # 应用缓存、系统垃圾和深度规则库由引擎一并处理
+        if [ "$mode" = "auto" ]; then
+            result=$(engine_runclean apply auto) && engine_accumulate "$result" "引擎清理"
+        else
+            result=$(engine_runclean apply) && engine_accumulate "$result" "引擎清理"
+        fi
+        printf '%s\n' "$result" > "$CLEAN_SUMMARY" 2>/dev/null
     fi
 
     clean_apk_packages
     clean_module_residues
 
-    local after_dirs after_files
-    after_dirs=$(counter_get "目录")
-    after_files=$(counter_get "文件")
+    # 旧版组件会自己更新计数；引擎按实际删除的文件数在它的基础上累加。
+    local mid_dirs mid_files after_dirs after_files
+    mid_dirs=$(counter_get "目录")
+    mid_files=$(counter_get "文件")
     # Counter 文件缺失/损坏时保留清理前的值，避免统计回退
     if [ ! -s "$COUNTER_FILE" ]; then
-        after_dirs="$before_dirs"
-        after_files="$before_files"
+        mid_dirs="$before_dirs"
+        mid_files="$before_files"
     fi
+    after_dirs="$mid_dirs"
+    after_files=$((mid_files + RUN_REMOVED))
+    if [ "$RUN_REMOVED" -gt 0 ]; then counter_set "$after_dirs" "$after_files"; fi
 
+    local run_dirs run_files
     run_dirs=$((after_dirs - before_dirs))
     run_files=$((after_files - before_files))
     [ "$run_dirs" -lt 0 ] && run_dirs=0
     [ "$run_files" -lt 0 ] && run_files=0
 
     # 把本轮 Clear.log 新增的删除记录同步到历史明细
-    local after_lines
+    local before_lines after_lines
+    before_lines="${RUN_BEFORE_LINES:-0}"
     after_lines=$(wc -l < "$CLEAR_LOG" 2>/dev/null | tr -d ' ')
     case "$after_lines" in ''|*[!0-9]*) after_lines=0 ;; esac
     if [ "$after_lines" -gt "$before_lines" ]; then
@@ -815,24 +1030,20 @@ do_cleanup() {
         done
     fi
 
-    # 历史日志不再硬截断行数；统一在本轮历史同步完成后按字节轮转。
-
     local after_avail freed_kb
     after_avail=$(df -k /data 2>/dev/null | tail -n1 | awk '{print $4}')
     case "$after_avail" in ''|*[!0-9]*) after_avail="$before_avail" ;; esac
-    # df 差值只能表示 /data 可用空间变化，不能归因于本模块。
-    # 不再用文件数估算释放空间；异常/负值统一记为 0，避免制造虚假释放量。
+    # df 差值只表示 /data 可用空间的变化，不能归因于本模块；实际释放量以引擎汇报为准。
     freed_kb=$((after_avail - before_avail))
     [ "$freed_kb" -lt 0 ] && freed_kb=0
 
-    local prev_runs prev_freed prev_observed total_runs total_freed_kb total_observed now_str
+    local prev_runs prev_freed prev_bytes total_runs total_freed_kb total_bytes now_str
     prev_runs=$(stats_field "total_runs" 0)
     prev_freed=$(stats_field "total_freed_kb" 0)
-    prev_observed=$(stats_field "observed_space_increase_kb" 0)
+    prev_bytes=$(stats_field "total_freed_bytes" 0)
     total_runs=$((prev_runs + 1))
-    # total_freed_kb 保留旧版兼容；新 UI 使用独立字段，避免继承旧版估算历史。
     total_freed_kb=$((prev_freed + freed_kb))
-    total_observed=$((prev_observed + freed_kb))
+    total_bytes=$((prev_bytes + RUN_FREED_BYTES))
     now_str=$(date '+%Y-%m-%d %H:%M:%S')
 
     local stats_tmp="$STATS_JSON.tmp.$$"
@@ -842,12 +1053,14 @@ do_cleanup() {
   "total_dirs": $after_dirs,
   "total_runs": $total_runs,
   "total_freed_kb": $total_freed_kb,
-  "observed_space_increase_kb": $total_observed,
+  "total_freed_bytes": $total_bytes,
+  "observed_space_increase_kb": $total_freed_kb,
   "last_run_files": $run_files,
   "last_run_dirs": $run_dirs,
   "last_run_freed_kb": $freed_kb,
+  "last_run_freed_bytes": $RUN_FREED_BYTES,
   "last_run_space_delta_kb": $freed_kb,
-  "space_metric": "filesystem_available_delta",
+  "space_metric": "engine_reported_bytes",
   "last_clean_time": "$now_str"
 }
 EOF_STATS2
@@ -861,8 +1074,8 @@ EOF_STATS2
     # 清理完成并同步历史明细后再轮转，避免影响本轮日志差量解析。
     rotate_log_file "$CLEAR_LOG" 1048576
     rotate_log_file "$HISTORY_LOG" 1048576
-    sync_module_prop
-    printf '{"status":"ok","run_files":%s,"run_dirs":%s,"freed_kb":%s,"time":"%s"}\n' "$run_files" "$run_dirs" "$freed_kb" "$now_str"
+    sync_module_status
+    printf '{"status":"ok","run_files":%s,"run_dirs":%s,"freed_bytes":%s,"freed_kb":%s,"time":"%s"}\n' "$run_files" "$run_dirs" "$RUN_FREED_BYTES" "$freed_kb" "$now_str"
 }
 
 run_cleanup() {
@@ -872,6 +1085,9 @@ run_cleanup() {
     fi
     trap 'release_clean_lock' EXIT
     trap 'release_clean_lock; exit 130' HUP INT TERM
+    # 记录清理前的日志行数，供历史明细同步使用
+    RUN_BEFORE_LINES=$(wc -l < "$CLEAR_LOG" 2>/dev/null | tr -d ' ')
+    case "$RUN_BEFORE_LINES" in ''|*[!0-9]*) RUN_BEFORE_LINES=0 ;; esac
     do_cleanup "${1:-all}"
     local rc=$?
     release_clean_lock
@@ -879,7 +1095,77 @@ run_cleanup() {
     return $rc
 }
 
+# 把引擎的一次结果计入本轮统计：$1=JSON $2=日志标签
+engine_accumulate() {
+    [ -n "$1" ] || return 0
+    cat_stats_apply "$1" "$2"
+    RUN_FREED_BYTES=$((RUN_FREED_BYTES + $(json_num "$1" freed_size) + $(json_num "$1" total_bytes)))
+    RUN_REMOVED=$((RUN_REMOVED + $(json_num "$1" removed)))
+    return 0
+}
+
+# 重新应用定时设置（WebUI 保存定时后调用）：执行模块目录里的调度脚本。
+apply_schedule_cmd() {
+    local out rc
+    out=$(AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" 2>&1)
+    rc=$?
+    if [ $rc -eq 0 ]; then
+        printf '{"status":"ok","message":"%s"}\n' "$(json_escape "$(printf '%s' "$out" | tail -n1)")"
+    else
+        printf '{"status":"error","message":"%s"}\n' "$(json_escape "$(printf '%s' "$out" | tail -n1)")"
+    fi
+    return $rc
+}
+
+# MT 管理器进入前台时由 MTClear 入口调用：用引擎执行 MT 名单。
+mt_list_engine() {
+    local result
+    init_env
+    if ! acquire_clean_lock; then
+        echo '{"ok":false,"error":"already_running"}'
+        return 0
+    fi
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
+    result=$(engine_lists apply mtlist)
+    engine_accumulate "$result" "MT名单"
+    printf '%s\n' "$result"
+    if [ "$RUN_REMOVED" -gt 0 ]; then counter_set "$(counter_get "目录")" "$(( $(counter_get "文件") + RUN_REMOVED ))"; fi
+    release_clean_lock
+    trap - EXIT HUP INT TERM
+    return 0
+}
+
+# 一键清理的预览（WebUI 使用）：只统计各类别可清理的大小，不删除任何东西。
+run_clean_cmd() {
+    init_env
+    if ! acquire_clean_lock; then
+        echo '{"ok":false,"error":"already_running"}'
+        return 0
+    fi
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
+    local rc
+    engine_runclean dry
+    rc=$?
+    release_clean_lock
+    trap - EXIT HUP INT TERM
+    return $rc
+}
+
+
 # ---------------------------------------------------------------- 服务编排
+
+wait_daemon() {
+    # $1=程序路径。MainControl 也会按配置拉起 SmartClear 和 LogClear；
+    # 先等它最多 3 秒，避免两边同时启动而出现两个相同的进程。
+    local n=0
+    while [ "$n" -lt 3 ] && ! pgrep -f "$1" >/dev/null 2>&1; do
+        sleep 1
+        n=$((n + 1))
+    done
+    pgrep -f "$1" >/dev/null 2>&1
+}
 
 apply_services() {
     init_env
@@ -890,10 +1176,11 @@ apply_services() {
     logc=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
 
     if [ "$master" = "false" ]; then
+        AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
         pkill -f "$MODDIR/bin/MainControl" 2>/dev/null
         pkill -f "$MODDIR/bin/SmartClear" 2>/dev/null
         pkill -f "$MODDIR/bin/LogClear" 2>/dev/null
-        AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$TIMING_DIR/Timing_Settings.sh" stop >/dev/null 2>&1
+        AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
         chmod 644 "$MODDIR/bin/TimingClear" 2>/dev/null
     else
         if [ -x "$MODDIR/bin/MainControl" ] && ! pgrep -f "$MODDIR/bin/MainControl" >/dev/null 2>&1; then
@@ -901,24 +1188,32 @@ apply_services() {
         fi
         if [ "$timed" = "true" ]; then
             chmod 755 "$MODDIR/bin/TimingClear" 2>/dev/null
-            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$TIMING_DIR/Timing_Settings.sh" >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" >/dev/null 2>&1
         else
             chmod 644 "$MODDIR/bin/TimingClear" 2>/dev/null
-            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$TIMING_DIR/Timing_Settings.sh" stop >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
         fi
         if [ "$mt" = "true" ]; then
-            if [ -x "$MODDIR/bin/SmartClear" ] && ! pgrep -f "$MODDIR/bin/SmartClear" >/dev/null 2>&1; then
+            if [ -x "$MODDIR/bin/SmartClear" ] && ! wait_daemon "$MODDIR/bin/SmartClear"; then
                 /system/bin/sh "$MODDIR/Service_Config/Service_Smart"
             fi
         else
             pkill -f "$MODDIR/bin/SmartClear" 2>/dev/null
         fi
         if [ "$logc" = "true" ]; then
-            if [ -x "$MODDIR/bin/LogClear" ] && ! pgrep -f "$MODDIR/bin/LogClear" >/dev/null 2>&1; then
+            if [ -x "$MODDIR/bin/LogClear" ] && ! wait_daemon "$MODDIR/bin/LogClear"; then
                 /system/bin/sh "$MODDIR/Service_Config/Service_Log"
             fi
         else
             pkill -f "$MODDIR/bin/LogClear" 2>/dev/null
+        fi
+        # 熄屏和空间不足触发的清理由一个每分钟醒一次的轻量守护负责
+        if [ "$(get_conf_val screen_off_cleaning "$MAIN_CONF" "true")" = "true" ] && [ -f "$MODDIR/bin/auto_trigger.sh" ]; then
+            if ! AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '"running":true'; then
+                AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" run </dev/null >/dev/null 2>&1 &
+            fi
+        else
+            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
         fi
     fi
     sync_module_prop
@@ -1023,7 +1318,7 @@ crond_running() {
 
 get_status_json() {
     init_env
-    local master timed mt logc logsize modres fileorg blacklistc apk
+    local master timed mt logc logsize modres fileorg blacklistc apk deepc englists
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
     mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
@@ -1032,6 +1327,11 @@ get_status_json() {
     modres=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")
     blacklistc=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
     apk=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "true")
+    deepc=$(get_conf_val "deep_cleaning" "$MAIN_CONF" "true")
+    screenoff=$(get_conf_val "screen_off_cleaning" "$MAIN_CONF" "true")
+    lowpct=$(get_conf_val "low_storage_percent" "$MAIN_CONF" "10")
+    case "$lowpct" in 0|5|10|15|20|30|40|50) ;; *) lowpct=10 ;; esac
+    englists=$(get_conf_val "engine_lists" "$MAIN_CONF" "true")
 
     # 布尔值规范化，保证 JSON 合法
     norm_bool() { case "$1" in true) echo true ;; false) echo false ;; *) echo "$2" ;; esac }
@@ -1043,6 +1343,9 @@ get_status_json() {
     fileorg=$(norm_bool "$fileorg" false)
     blacklistc=$(norm_bool "$blacklistc" true)
     apk=$(norm_bool "$apk" true)
+    deepc=$(norm_bool "$deepc" true)
+    screenoff=$(norm_bool "$screenoff" true)
+    englists=$(norm_bool "$englists" true)
     case "$logsize" in 512K|1M|2M|5M|10M) ;; *) logsize=2M ;; esac
 
     local t1 m1 w1 t2 m2 w2
@@ -1070,14 +1373,18 @@ get_status_json() {
     files=$(counter_get "文件")
 
     local total_runs total_freed_kb observed_space_increase_kb last_run_files last_run_dirs last_clean_time
+    local total_freed_bytes last_run_freed_bytes freed_by_category
     total_runs=$(stats_field "total_runs" 0)
     total_freed_kb=$(stats_field "total_freed_kb" 0)
     observed_space_increase_kb=$(stats_field "observed_space_increase_kb" 0)
+    total_freed_bytes=$(stats_field "total_freed_bytes" 0)
+    last_run_freed_bytes=$(stats_field "last_run_freed_bytes" 0)
+    freed_by_category=$(cat_stats_json)
     last_run_files=$(stats_field "last_run_files" 0)
     last_run_dirs=$(stats_field "last_run_dirs" 0)
     last_clean_time=$(json_escape "$(stats_time_field "尚未执行")")
 
-    local pid_main pid_smart pid_log pid_cron pid_interval scheduler
+    local pid_main pid_smart pid_log pid_cron pid_interval scheduler trigger_last trigger_running
     daemons_scan
     pid_main=$DAEMON_MAIN
     pid_smart=$DAEMON_SMART
@@ -1088,6 +1395,14 @@ get_status_json() {
         scheduler=true
     else
         scheduler=false
+    fi
+
+    trigger_last=$(cat "$CONFIG_DIR/Last_auto_clean" 2>/dev/null | tr -d ' \r\n')
+    case "$trigger_last" in ''|*[!0-9]*) trigger_last=0 ;; esac
+    if [ -f "$MODDIR/auto_trigger.pid" ] && kill -0 "$(cat "$MODDIR/auto_trigger.pid" 2>/dev/null)" 2>/dev/null; then
+        trigger_running=true
+    else
+        trigger_running=false
     fi
 
     local s_mode s_interval s_unit s_next
@@ -1109,9 +1424,10 @@ get_status_json() {
     disk_total_kb=$(printf '%s\n' "$disk_info" | awk '{print $2}')
     disk_used_kb=$(printf '%s\n' "$disk_info" | awk '{print $3}')
     disk_avail_kb=$(printf '%s\n' "$disk_info" | awk '{print $4}')
-    case "$disk_total_kb" in ''|*[!0-9]*) disk_total_kb=104857600 ;; esac
-    case "$disk_used_kb" in ''|*[!0-9]*) disk_used_kb=52428800 ;; esac
-    case "$disk_avail_kb" in ''|*[!0-9]*) disk_avail_kb=52428800 ;; esac
+    # df 读不到时输出 0，由界面显示“无法读取”，不返回虚构的容量。
+    case "$disk_total_kb" in ''|*[!0-9]*) disk_total_kb=0 ;; esac
+    case "$disk_used_kb" in ''|*[!0-9]*) disk_used_kb=0 ;; esac
+    case "$disk_avail_kb" in ''|*[!0-9]*) disk_avail_kb=0 ;; esac
 
     local bl_count wl_count mt_count log_size_bytes
     bl_count=$(grep -vE '^[[:space:]]*(#|$)' "$BLACKLIST" 2>/dev/null | wc -l | tr -d ' ')
@@ -1133,7 +1449,11 @@ get_status_json() {
     "log_purge_size": "$logsize",
     "module_residue_cleaning": $modres,
     "blacklist_cleaning": $blacklistc,
-    "apk_cleaning": $apk
+    "apk_cleaning": $apk,
+    "deep_cleaning": $deepc,
+    "engine_lists": $englists,
+    "screen_off_cleaning": $screenoff,
+    "low_storage_percent": "$lowpct"
   },
   "schedule": {
     "mode": "$s_mode",
@@ -1157,6 +1477,9 @@ get_status_json() {
     "last_run_files": $last_run_files,
     "last_run_dirs": $last_run_dirs,
     "last_clean_time": "$last_clean_time",
+    "total_freed_bytes": $total_freed_bytes,
+    "last_run_freed_bytes": $last_run_freed_bytes,
+    "freed_by_category": $freed_by_category,
     "bl_count": $bl_count,
     "wl_count": $wl_count,
     "mt_count": $mt_count,
@@ -1167,7 +1490,9 @@ get_status_json() {
     "smart_clear": $pid_smart,
     "log_clear": $pid_log,
     "crond": $scheduler,
-    "interval": $pid_interval
+    "interval": $pid_interval,
+    "auto_trigger": $trigger_running,
+    "auto_trigger_last_epoch": $trigger_last
   },
   "storage": {
     "total_kb": $disk_total_kb,
@@ -1241,7 +1566,7 @@ start_cleanup() {
         mkdir "$CLEAN_TASK_LOCK" 2>/dev/null || { echo '{"status":"already_running"}'; return 0; }
     fi
 
-    rm -f "$CLEAN_PID"
+    rm -f "$CLEAN_PID" "$CLEAN_SUMMARY"
     echo running > "$CLEAN_STATE"
     sh "$SCRIPT_PATH" __cleanup_worker "$mode" </dev/null >/dev/null 2>&1 &
     pid=$!
@@ -1300,10 +1625,15 @@ cleanup_status() {
             [ "$owner" = "$pid" ] && { rm -f "$CLEAN_TASK_LOCK/pid" "$CLEAN_TASK_LOCK/starttime"; rmdir "$CLEAN_TASK_LOCK" 2>/dev/null; }
         fi
     fi
+    local summary="null"
+    if [ -s "$CLEAN_SUMMARY" ]; then
+        summary=$(head -c 20000 "$CLEAN_SUMMARY" 2>/dev/null | tr -d '\n')
+        case "$summary" in '{'*) ;; *) summary="null" ;; esac
+    fi
     case "$state" in
         running) echo '{"status":"running"}' ;;
-        done:0) echo '{"status":"done","success":true}' ;;
-        done:*) echo '{"status":"done","success":false}' ;;
+        done:0) printf '{"status":"done","success":true,"summary":%s}\n' "$summary" ;;
+        done:*) printf '{"status":"done","success":false,"summary":%s}\n' "$summary" ;;
         *) echo '{"status":"idle"}' ;;
     esac
 }
@@ -1384,7 +1714,7 @@ clear_logs_cmd() {
 # 引擎只读，不删除任何文件；输出 JSON 给 WebUI 或 Shell 决策层。
 scan_cmd() {
     local what="${2:-apps}"
-    local eng="$MODDIR/engine/autopurge_scan"
+    local eng="$ENGINE"
     local rules="$MODDIR/engine/rules/system_paths.conf"
     if [ ! -x "$eng" ]; then
         echo '{"ok":false,"error":"engine_missing"}'
@@ -1451,6 +1781,25 @@ scan_cmd() {
             [ "$limit" -le 500 ] 2>/dev/null || limit=500
             "$eng" apk "$root" --limit "$limit"
             ;;
+        deep)
+            # 参数：scan deep <档位 basic,deep|special> [类别]
+            local tiers="${3:-basic,deep}" category="${4:-}"
+            case "$tiers" in basic|deep|special|basic,deep) ;; *) tiers=basic,deep ;; esac
+            case "$category" in ''|*[!a-z_]*) category="" ;; esac
+            if [ -n "$category" ]; then
+                "$eng" deep --tier "$tiers" --category "$category" --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
+            else
+                "$eng" deep --tier "$tiers" --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
+            fi
+            ;;
+        lists)
+            # 预演黑名单和 MT 名单：列出会删除什么、多大，以及被保护规则拦下的条目
+            if [ -f "$MTLIST" ]; then
+                "$eng" lists --list "$BLACKLIST" --category blacklist --list "$MTLIST" --category mtlist --whitelist "$WHITELIST" --limit 300
+            else
+                "$eng" lists --list "$BLACKLIST" --category blacklist --whitelist "$WHITELIST" --limit 300
+            fi
+            ;;
         dir)
             local target="${3:-}"
             [ -n "$target" ] || { echo '{"ok":false,"error":"missing_path"}'; return 1; }
@@ -1474,7 +1823,7 @@ scan_cmd() {
 # $2=apply 才真正删除，其余一律 dry-run。
 clean_scan() {
     local mode="${2:-dry}"
-    local eng="$MODDIR/engine/autopurge_scan"
+    local eng="$ENGINE"
     if [ ! -x "$eng" ]; then
         echo '{"ok":false,"error":"engine_missing"}'
         return 1
@@ -1488,9 +1837,10 @@ clean_scan() {
 
     trap 'release_clean_lock' EXIT
     trap 'release_clean_lock; exit 130' HUP INT TERM
-    local apply_flag="" rc
+    local apply_flag="" rc tiers="${3:-basic}"
     [ "$mode" = "apply" ] && apply_flag="--apply"
-    "$eng" clean $apply_flag --whitelist "$WHITELIST"
+    case "$tiers" in basic|deep|special|basic,deep) ;; *) tiers=basic ;; esac
+    "$eng" clean $apply_flag --tier "$tiers" --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
     rc=$?
     release_clean_lock
     trap - EXIT HUP INT TERM
@@ -1502,13 +1852,27 @@ case "$1" in
         get_status_json
         ;;
     clean)
+        # 直接执行清理（WebUI 后台任务、action.sh、定时入口）：状态写入文件，供 clean_status 查询
+        init_env
+        echo running > "$CLEAN_STATE" 2>/dev/null
         run_cleanup "${2:-manual}"
+        clean_rc=$?
+        echo "done:$clean_rc" > "$CLEAN_STATE" 2>/dev/null
         ;;
     start_clean)
         start_cleanup "$@"
         ;;
     clean_status)
         cleanup_status
+        ;;
+    run_clean)
+        run_clean_cmd
+        ;;
+    apply_schedule)
+        apply_schedule_cmd
+        ;;
+    mt_list_engine)
+        mt_list_engine
         ;;
     apply)
         apply_services
@@ -1544,6 +1908,6 @@ case "$1" in
         clear_logs_cmd
         ;;
     *)
-        echo "Usage: $0 {status|scan <apps|cache|system|corpse|brand|dir|storage>|clean_scan [dry|apply]|clean [auto|manual|mt]|start_clean [mode]|clean_status|set_config|preview_cleanup|apply|version|reset_stats|clear_logs}"
+        echo "Usage: $0 {status|scan <apps|cache|system|corpse|brand|dir|storage|deep|lists>|clean_scan [dry|apply] [tier]|clean [auto|manual|mt]|start_clean [mode]|clean_status|run_clean|apply_schedule|set_config|preview_cleanup|apply|version|reset_stats|clear_logs}"
         ;;
 esac
