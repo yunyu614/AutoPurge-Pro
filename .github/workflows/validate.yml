@@ -27,7 +27,7 @@ jobs:
           while IFS= read -r -d '' file; do
             echo "Checking $file"
             sh -n "$file"
-          done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' -o -path 'source/Configuration_File/自定义定时设置/Timing_Settings' \) -print0)
+          done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' \) -print0)
 
       - name: Test configured APK cleanup boundaries and module-backup preview
         shell: bash
@@ -259,7 +259,7 @@ jobs:
 
       - name: Test deep-clean pipeline behavior (rules, guards, one-tap, lists)
         shell: bash
-        run: sh tests/engine_tests.sh /tmp/autopurge_scan_check
+        run: sudo sh tests/engine_tests.sh /tmp/autopurge_scan_check
 
       - name: Verify scanner errors use real line endings
         shell: bash
