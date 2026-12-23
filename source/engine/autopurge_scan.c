@@ -1521,7 +1521,7 @@ static const CategoryLabel g_cat_labels[] = {
     {"plugin", "插件与离线资源"}, {"media_cache", "音视频缓存"},
     {"chat_image", "聊天图片"}, {"chat_video", "聊天视频"}, {"chat_file", "聊天文件"},
     {"blacklist", "黑名单规则"}, {"mtlist", "MT 名单规则"}, {"leftover", "卸载残留"},
-    {"manual_file", "手动选择的文件"}, {"list", "名单规则"},
+    {"manual_file", "手动选择的文件"}, {"list", "名单规则"}, {"trash", "系统回收站"},
 };
 
 static const char *category_label(const char *name) {

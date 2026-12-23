@@ -16,7 +16,6 @@ MODDIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
 CONFIG_DIR="/data/media/0/Android/Clear/清理垃圾"
 
 chmod -R 755 "$MODDIR/bin" "$MODDIR/Service_Config" "$MODDIR/Main.sh" "$MODDIR/action.sh" 2>/dev/null
-chmod 755 "$CONFIG_DIR/自定义定时设置/Timing_Settings.sh" 2>/dev/null
 find "$CONFIG_DIR" -type f -name "*.conf" -exec chmod 644 {} + 2>/dev/null
 
 # 初始化环境并按配置启动对应守护服务与crond

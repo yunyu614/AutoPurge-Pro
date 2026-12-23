@@ -3,11 +3,12 @@
 # 每天模式使用 BusyBox crond；间隔模式使用 interval_daemon.sh，
 # 以避免 crond 步进在跨小时/跨天时被截断。
 
+# 模块目录优先取 AUTOPURGE_MODDIR，否则按本脚本所在位置推导，不写死安装路径。
 if [ -n "$AUTOPURGE_MODDIR" ]; then
   MODDIR="$AUTOPURGE_MODDIR"
 else
-  MODDIR="/data/adb/modules/Clear_Rubbish"
-  [ -d "$MODDIR" ] || MODDIR="/data/adb/ksu/modules/Clear_Rubbish"
+  MODDIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)"
+  [ -d "$MODDIR/bin" ] || MODDIR="$(dirname -- "$(dirname -- "$0")")"
 fi
 CONFIG_DIR="${AUTOPURGE_CONFIG_DIR:-/data/media/0/Android/Clear/清理垃圾}"
 CONFIG_FILE="$CONFIG_DIR/自定义定时设置/定时设置.conf"

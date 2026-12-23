@@ -77,7 +77,22 @@ ask_feature() {
     ui_print ""
     ui_print ">> [$1] 是否开启【$2】？"
     ui_print "      $3"
+    # $4=读取不到音量键时采用的默认值（模板默认开启）
     if choose_key; then
+        ui_print "      -> 状态: [开启]"
+        ASK_RESULT="true"
+    else
+        ui_print "      -> 状态: [关闭]"
+        ASK_RESULT="false"
+    fi
+}
+
+ask_feature_default() {
+    # 与 ask_feature 相同，但音量键读取失败时保持模板默认值，而不是把功能全部关掉
+    ui_print ""
+    ui_print ">> [$1] 是否开启【$2】？"
+    ui_print "      $3"
+    if command -v getevent >/dev/null 2>&1 && wait_volume_key; then
         ui_print "      -> 状态: [开启]"
         ASK_RESULT="true"
     else
@@ -116,21 +131,25 @@ on_install() {
     ui_print "  每按一次对应一个问题，安装后可在 WebUI 修改"
     ui_print "---------------------------------------------"
 
-    ask_feature "1/4" "自动清理总开关" \
+    ask_feature "1/5" "自动清理总开关" \
         "关闭后所有自动任务都不会执行，手动清理不受影响"
     SET_MASTER="$ASK_RESULT"
 
-    ask_feature "2/4" "定时清理" \
+    ask_feature "2/5" "定时清理" \
         "每天 00:00 自动执行一次黑名单与系统垃圾清理"
     SET_TIMED="$ASK_RESULT"
 
-    ask_feature "3/4" "APK 安装包清理" \
+    ask_feature "3/5" "APK 安装包清理" \
         "仅清理配置下载目录内 2 层以内的 APK / XAPK / APKS / APKM，不触碰其他目录"
     SET_APK="$ASK_RESULT"
 
-    ask_feature "4/4" "模块残留清理" \
+    ask_feature "4/5" "模块残留清理" \
         "仅清理本模块目录内明确的 .bak / .backup 备份"
     SET_MOD_RESIDUE="$ASK_RESULT"
+
+    ask_feature "5/5" "深度清理" \
+        "清理可重新下载的应用缓存（网页、广告、插件与离线资源），应用会按需重新下载"
+    SET_DEEP="$ASK_RESULT"
 
     ui_print "---------------------------------------------"
     ui_print "  向导完成，后续可在 WebUI 概览页随时调整"
@@ -157,6 +176,7 @@ on_install() {
         set_conf "timed_cleaning" "$SET_TIMED" "$TARGET_DIR/配置.conf"
         set_conf "apk_cleaning" "$SET_APK" "$TARGET_DIR/配置.conf"
         set_conf "module_residue_cleaning" "$SET_MOD_RESIDUE" "$TARGET_DIR/配置.conf"
+        set_conf "deep_cleaning" "$SET_DEEP" "$TARGET_DIR/配置.conf"
     fi
 
     if [ ! -f "$TARGET_DIR/名单配置/黑名单.conf" ]; then
@@ -172,7 +192,8 @@ on_install() {
         cp -f "$MODPATH/Configuration_File/自定义定时设置/定时设置.conf" "$TARGET_DIR/自定义定时设置/定时设置.conf"
     fi
 
-    cp -f "$MODPATH/Configuration_File/自定义定时设置/Timing_Settings.sh" "$TARGET_DIR/自定义定时设置/Timing_Settings.sh"
+    # 定时脚本随模块安装、只从模块目录执行。旧版本放在共享存储上的那一份不再使用，升级时移除。
+    rm -f "$TARGET_DIR/自定义定时设置/Timing_Settings.sh"
 
     # 升级旧版配置：补齐间隔调度字段，不覆盖用户已设置的每天时间
     TIMING_CONF="$TARGET_DIR/自定义定时设置/定时设置.conf"
@@ -202,12 +223,22 @@ on_install() {
 }
 
 set_permissions() {
-    set_perm_recursive "$MODPATH" 0 0 0755 0644
+    # KernelSU 安装时会自行设置 webroot 的权限和 SELinux 上下文，这里不覆盖它。
+    for entry in "$MODPATH"/* "$MODPATH"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        [ "${entry##*/}" = "webroot" ] && continue
+        if [ -d "$entry" ]; then
+            set_perm_recursive "$entry" 0 0 0755 0644
+        else
+            set_perm "$entry" 0 0 0644
+        fi
+    done
     set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
     set_perm_recursive "$MODPATH/engine" 0 0 0755 0755
     set_perm_recursive "$MODPATH/Service_Config" 0 0 0755 0755
     set_perm "$MODPATH/Main.sh" 0 0 0755
     set_perm "$MODPATH/bin/interval_daemon.sh" 0 0 0755
+    set_perm "$MODPATH/bin/Timing_Settings.sh" 0 0 0755
     set_perm "$MODPATH/action.sh" 0 0 0755
     set_perm "$MODPATH/service.sh" 0 0 0755
     set_perm "$MODPATH/uninstall.sh" 0 0 0755
