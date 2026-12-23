@@ -1101,6 +1101,25 @@ apply_schedule_cmd() {
     return $rc
 }
 
+# MT 管理器进入前台时由 MTClear 入口调用：用引擎执行 MT 名单。
+mt_list_engine() {
+    local result
+    init_env
+    if ! acquire_clean_lock; then
+        echo '{"ok":false,"error":"already_running"}'
+        return 0
+    fi
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
+    result=$(engine_lists apply mtlist)
+    engine_accumulate "$result" "MT名单"
+    printf '%s\n' "$result"
+    if [ "$RUN_REMOVED" -gt 0 ]; then counter_set "$(counter_get "目录")" "$(( $(counter_get "文件") + RUN_REMOVED ))"; fi
+    release_clean_lock
+    trap - EXIT HUP INT TERM
+    return 0
+}
+
 # 一键清理的预览（WebUI 使用）：只统计各类别可清理的大小，不删除任何东西。
 run_clean_cmd() {
     init_env
@@ -1794,6 +1813,9 @@ case "$1" in
         ;;
     apply_schedule)
         apply_schedule_cmd
+        ;;
+    mt_list_engine)
+        mt_list_engine
         ;;
     apply)
         apply_services

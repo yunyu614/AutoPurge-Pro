@@ -1,6 +1,6 @@
 # Source package notes
 
-Installable module baseline: **AutoPurge Pro v5.0.4-ui (versionCode 5005)**.
+Installable module baseline: **AutoPurge Pro v5.1.0 (versionCode 5006)**.
 
 - Module identity: `Clear_Rubbish`
 - Shell control, scheduled tasks and compatibility workers: `bin/`
@@ -28,3 +28,12 @@ and logged to `Clear.log`. See the root `CHANGELOG.md` for details.
 
 v5.0.4-ui redesigns the WebUI: larger type, grouped cards, translucent bars and motion effects
 that live in `ui-effects.js`. Cleanup behavior is identical to v5.0.4; the version code is 5005.
+
+v5.1.0 adds tiered cleaning: a one-tap action, a deep tier driven by the rule library in
+`engine/rules/deep_paths.conf`, and a special tier for chat media that the user selects per
+category. The engine now executes the blacklist and MT lists (`engine_lists=true` by default),
+scans private data directories for uninstalled-app leftovers, sizes app caches with a per-app
+budget, and reports freed bytes per category. The scheduler script lives in `bin/` and is no
+longer executed from shared storage. `bin/MTClear` is an entry script that routes the MT
+foreground trigger through the engine; the previous binary is kept as `bin/MTClear.legacy` for
+`engine_lists=false`.
