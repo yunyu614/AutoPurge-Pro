@@ -919,6 +919,10 @@ jobs:
           for element_id in ("topVersion", "mineVersion", "aboutVersion"):
               assert f'id="{element_id}">{expected}' in html, f"{element_id} does not match module.prop"
           assert "updateJson=https://modules.kernelsu.org/api/v1/modules/Clear_Rubbish/update.json" in prop
+          # Lists have a maximum height and scroll; their rows must never shrink below their content,
+          # otherwise long file names and paths overlap neighbouring rows.
+          css = Path("source/webroot/style.css").read_text(encoding="utf-8")
+          assert ".app-list > * { flex: 0 0 auto; }" in css, "list rows must keep the height of their content"
           print("WebUI IDs, four-tab navigation, version labels and KernelSU update endpoint passed")
           PY
 

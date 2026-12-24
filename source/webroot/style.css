@@ -609,6 +609,11 @@ a { color: var(--accent-ink); }
 }
 .app-list::-webkit-scrollbar { display: none; }
 
+/* 列表是有最大高度的纵向弹性容器。条目默认可以收缩，列表内容一多，每一行都会被压到
+   min-height，多行的文件名和路径就会溢出所在的行，与上下两行重叠。
+   条目的高度由内容决定，内容超过列表高度时由列表滚动。 */
+.app-list > * { flex: 0 0 auto; }
+
 .app-row,
 .app-list .row-item {
   display: flex;

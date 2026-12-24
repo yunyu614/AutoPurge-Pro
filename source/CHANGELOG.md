@@ -1,6 +1,6 @@
 # 模块包说明
 
-本目录的内容会被打包为模块 ZIP。当前基线：**AutoPurge Pro v5.1.0 (versionCode 5006)**。
+本目录的内容会被打包为模块 ZIP。当前基线：**AutoPurge Pro v5.1.1 (versionCode 5007)**。
 
 ## 目录
 
