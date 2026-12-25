@@ -55,7 +55,7 @@
 #define MAX_APPS 4096
 #define PKG_LEN 160
 #define PATH_LEN 512
-#define VERSION "5.1.1"
+#define VERSION "5.1.2"
 
 typedef struct {
     char pkg[PKG_LEN];
@@ -1078,7 +1078,7 @@ static const char *g_protected_segment[] = {
     "files",        /* 应用私有 files 永远是用户数据，不是缓存 */
     "no_backup",
     "app_flutter",
-    "code_cache",   /* 代码缓存删了要重新 dex，收益低风险高，不进自动清理 */
+    "code_cache",   /* 代码缓存不进基础缓存自动清理，仅在开启深度清理时按深度规则处理 */
 };
 #define PROTECTED_SUBSTR_COUNT ((int)(sizeof(g_protected_segment)/sizeof(g_protected_segment[0])))
 
@@ -1234,22 +1234,6 @@ static int is_manual_corpse_path(const char *path) {
     return load_packages() >= 0 && find_app(pkg) == NULL;
 }
 
-static int is_manual_shared_file_path(const char *path) {
-    static const char *roots[] = {"/sdcard/", "/storage/emulated/0/", "/data/media/0/"};
-    static const char *protected[] = {
-        "/DCIM", "/Pictures", "/Movies", "/Documents", "/Android"
-    };
-    int under_root = 0;
-    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
-        size_t n = strlen(roots[i]);
-        if (strncmp(path, roots[i], n) == 0 && path[n] != '\0') { under_root = 1; break; }
-    }
-    if (!under_root || strstr(path, "/../") || strstr(path, "/..")) return 0;
-    for (size_t i = 0; i < sizeof(protected) / sizeof(protected[0]); i++)
-        if (strstr(path, protected[i]) != NULL) return 0;
-    return 1;
-}
-
 /* 路径段中是否出现 ".."。文件名里的连续点（如 a..b）不是目录穿越，不应被误拦。 */
 static int has_dotdot_segment(const char *path) {
     const char *p = path;
@@ -1260,6 +1244,23 @@ static int has_dotdot_segment(const char *path) {
         while (*p == '/') p++;
     }
     return 0;
+}
+
+static int is_manual_shared_file_path(const char *path) {
+    static const char *roots[] = {"/sdcard/", "/storage/emulated/0/", "/data/media/0/"};
+    static const char *protected[] = {
+        "DCIM", "Pictures", "Movies", "Documents", "Android",
+        "Music", "Recordings", "Download", "Tencent"
+    };
+    const char *rel = NULL;
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+        size_t n = strlen(roots[i]);
+        if (strncmp(path, roots[i], n) == 0 && path[n] != '\0') { rel = path + n; break; }
+    }
+    if (!rel || has_dotdot_segment(path)) return 0;
+    for (size_t i = 0; i < sizeof(protected) / sizeof(protected[0]); i++)
+        if (has_segment(rel, protected[i])) return 0;
+    return 1;
 }
 
 /*
@@ -1323,7 +1324,7 @@ static int path_is_allowed(const char *path) {
  * unlinkat 相对已打开的父目录操作，避免拼接路径产生的 TOCTOU 窗口。
  * 仅清空已打开目录，不跟随任何符号链接。
  * cutoff 非 0 时保留修改时间不早于 cutoff 的文件；因此没能清空的子目录不算失败。 */
-static uint64_t clear_dir_fd(int dirfd, int *removed, int *failed, int *kept, time_t cutoff, int depth) {
+static uint64_t clear_dir_fd(int dirfd, dev_t root_dev, int *removed, int *failed, int *kept, time_t cutoff, int depth) {
     int scanfd = dup(dirfd);
     DIR *d;
     uint64_t freed = 0;
@@ -1345,17 +1346,21 @@ static uint64_t clear_dir_fd(int dirfd, int *removed, int *failed, int *kept, ti
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
-            int childfd = openat(dirfd, e->d_name,
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int childfd;
             struct stat opened;
+            /* 不跨越挂载点：目录内挂载的其他文件系统一律跳过 */
+            if (st.st_dev != root_dev) { (*kept)++; continue; }
+            childfd = openat(dirfd, e->d_name,
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (childfd < 0) { (*failed)++; continue; }
             if (fstat(childfd, &opened) != 0 ||
+                opened.st_dev != root_dev ||
                 opened.st_dev != st.st_dev || opened.st_ino != st.st_ino) {
                 close(childfd);
                 (*failed)++;
                 continue;
             }
-            freed += clear_dir_fd(childfd, removed, failed, kept, cutoff, depth + 1);
+            freed += clear_dir_fd(childfd, root_dev, removed, failed, kept, cutoff, depth + 1);
             close(childfd);
             if (unlinkat(dirfd, e->d_name, AT_REMOVEDIR) != 0) {
                 if (!cutoff || (errno != ENOTEMPTY && errno != EEXIST)) (*failed)++;
@@ -1439,7 +1444,7 @@ static uint64_t clear_dir_contents_age(const char *path, time_t cutoff, int *rem
         (*failed)++;
         return 0;
     }
-    freed = clear_dir_fd(fd, removed, failed, kept, cutoff, 0);
+    freed = clear_dir_fd(fd, opened.st_dev, removed, failed, kept, cutoff, 0);
     close(fd);
     return freed;
 }
@@ -1772,7 +1777,7 @@ static const char *deep_guard(const char *path, int scope, const char *pkg,
             if (str_prefix(path, g_protected_prefix[i])) return "protected_path";
     for (i = 0; i < n; i++)
         if (strcasestr(segs[i], "database") || !strcmp(segs[i], "shared_prefs") ||
-            !strcmp(segs[i], "no_backup")) return "protected_path";
+            !strcmp(segs[i], "no_backup") || !strcmp(segs[i], "nt_db")) return "protected_path";
     if (scope == SCOPE_SYS) {
         static const char *forbidden[] = {
             "/data/adb", "/data/app", "/data/dalvik-cache", "/data/system", "/data/misc",
@@ -2370,6 +2375,8 @@ static int cmd_clean(int apply) {
     time_t started = time(NULL);
     int first = 1, ok_count = 0, fail_count = 0, skip_count = 0;
     uint64_t total_freed = 0;
+    /* 加载应用清单以支持 --skip-running 及深度规则的运行状态判断；沙箱测试缺少 packages.list 时不阻断执行 */
+    load_packages();
     printf("{\"ok\":true,\"dry_run\":%s,\"results\":[", apply ? "false" : "true");
     while (fgets(line, sizeof(line), stdin)) {
         CleanResult res;

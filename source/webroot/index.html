@@ -23,7 +23,7 @@
       } catch (_) { document.documentElement.dataset.theme = 'light'; }
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=5007" />
+  <link rel="stylesheet" href="style.css?v=5008" />
 </head>
 <body>
 
@@ -32,7 +32,7 @@
     <span class="top-logo">AP</span>
     <div class="top-brand-text">
       <span class="top-name">AutoPurge Pro</span>
-      <span class="top-ver" id="topVersion">v5.1.1</span>
+      <span class="top-ver" id="topVersion">v5.1.2</span>
     </div>
   </div>
   <div class="top-status" id="topStatus"><i class="dot"></i><span>连接中</span></div>
@@ -257,7 +257,7 @@
     <div class="panel">
       <div class="panel-head">
         <h3>系统垃圾 <span class="count" id="systemCount">0</span></h3>
-        <button class="btn tiny" id="btnCleanSystem" onclick="cleanSystem()">清理</button>
+        <button class="btn tiny danger" id="btnCleanSystem" onclick="cleanSystem()">清理</button>
       </div>
       <div class="app-list" id="systemList"><div class="empty">尚未扫描</div></div>
     </div>
@@ -284,7 +284,7 @@
     <div class="panel">
       <div class="panel-head">
         <h3>卸载残留 <span class="count" id="corpseCount">0</span></h3>
-        <button class="btn tiny" id="btnCleanCorpse" onclick="cleanCorpse()">清理选中</button>
+        <button class="btn tiny danger" id="btnCleanCorpse" onclick="cleanCorpse()">清理选中</button>
       </div>
       <div class="note">列出已经卸载的应用留下的目录，包括 Android/data、Android/obb、Android/media 和应用的私有数据目录。勾选并确认后，目录里的内容和目录本身都会被删除。</div>
       <div class="app-list" id="corpseList"><div class="empty">尚未扫描</div></div>
@@ -310,7 +310,7 @@
       <div id="fileTypes" class="app-list"><div class="empty">尚未扫描</div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>大文件排行</h3><button class="btn tiny" id="btnDeleteFiles" onclick="deleteSelectedFiles()" disabled>删除选中</button></div>
+      <div class="panel-head"><h3>大文件排行</h3><button class="btn tiny danger" id="btnDeleteFiles" onclick="deleteSelectedFiles()" disabled>删除选中</button></div>
       <div class="note">允许手动删除已选中的普通文件；照片、视频、文档目录及整个 Android 系统数据目录等保护位置不可选。删除不可撤销。</div>
       <div id="fileTopList" class="app-list"><div class="empty">尚未扫描</div></div>
     </div>
@@ -349,7 +349,7 @@
       <div class="mine-project-top">
         <div class="mine-mark">AP</div>
         <div class="mine-project-title"><h3>AutoPurge Pro</h3><p>Android Root 清理与空间管理</p></div>
-        <span class="mine-version" id="mineVersion">v5.1.1</span>
+        <span class="mine-version" id="mineVersion">v5.1.2</span>
       </div>
       <div class="mine-project-meta">
         <div><span>项目作者</span><strong>liancan</strong></div>
@@ -508,8 +508,8 @@
       </summary>
       <div class="fold-body">
         <div class="note">
-          本模块的删除动作只发生在两处：黑名单路径（由 TimingClear 处理）与扫描页你勾选的项目（由清理执行器二次校验后删除）。<br /><br />
-          执行器会拒绝：绝对路径以外的输入、含 <code>..</code> 的路径、符号链接、系统核心目录、微信 MicroMsg、应用 files/databases/shared_prefs。删除目录时只清空内容，保留目录本身。<br /><br />
+          默认配置下，一键清理、深度/专项清理、黑名单与 MT 名单均由原生清理引擎逐条复核后执行；关闭「用引擎执行名单」时，名单才会回退到旧版组件。<br /><br />
+          引擎执行前会拒绝：非绝对路径、含 <code>..</code> 段的路径、符号链接、跨挂载点目录、系统核心目录、受保护媒体/数据目录及应用 <code>databases</code>/<code>shared_prefs</code>/<code>no_backup</code>。删除缓存目录时默认保留目录本身，卸载残留与标明 <code>remove</code> 的规则会连同空目录一并删除。<br /><br />
           扫描不跟随符号链接，因此 /data/user/0 与 /data/data 不会被重复统计。
         </div>
       </div>
@@ -517,7 +517,7 @@
 
     <div class="panel">
       <div class="panel-head"><h3>关于</h3></div>
-      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.1.1</span></div>
+      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.1.2</span></div>
       <div class="row-item"><div class="row-text"><h4>作者</h4></div><span class="val">liancan</span></div>
       <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener">GitHub ↗</a></div>
     </div>
@@ -557,7 +557,7 @@
 </nav>
 
 <div id="toastBox" class="toast">操作成功</div>
-<script src="app.js?v=5007"></script>
-<script src="ui-effects.js?v=5007"></script>
+<script src="app.js?v=5008"></script>
+<script src="ui-effects.js?v=5008"></script>
 </body>
 </html>

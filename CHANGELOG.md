@@ -1,8 +1,38 @@
 # AutoPurge Pro 更新记录
 
-当前发布基线：**v5.1.1 · VersionCode 5007 · 模块 ID `Clear_Rubbish`**。
+当前发布基线：**v5.1.2 · VersionCode 5008 · 模块 ID `Clear_Rubbish`**。
 
 本文件同时作为 KernelSU Release 的更新说明来源。实际安装版本以 ZIP 根目录中的 `module.prop` 为准。
+
+## v5.1.2
+
+### 安全加固与引擎修复
+
+- 修复 `autopurge_scan clean` 命令未加载应用清单导致 `--skip-running` 永远不生效的问题。
+- 目录递归清理新增跨设备（`st_dev`）挂载点检测，防止清空目录内挂载的其他文件系统。
+- 共享存储手动删除的保护检查改为按路径段匹配，并扩展至 `DCIM`、`Pictures`、`Movies`、`Documents`、`Android`、`Music`、`Recordings`、`Download`、`Tencent`。
+- 应用私有数据库保护补充 `nt_db` 目录段；更新 `code_cache` 相关注释与实际分档口径一致。
+
+### 规则库收敛
+
+- 为应用升级安装包规则（`files/upgrade`、`files/update`、`files/download/*.apk`、`files/apk/*.apk`）增加 `age=1` 限制，避免应用运行或下载更新时被中断。
+- 收窄过宽的日志与崩溃通配规则（移除 `*logs`、`*crash*`，改为显式目录名），避免误命中 `catalogs`、`blogs` 等目录。
+- 将 Telegram 媒体与文件目录（Images / Video / Video Notes / Audio / Files）从深度清理移至「专项清理」，需用户手动勾选。
+- 移除系统规则表中永不命中的无效规则 `/storage/emulated/0/huawei/.*log`，并统一 `[protected]` 中 QQ 保护路径。
+
+### 界面与脚本可靠性
+
+- 一键清理增加执行前确认弹窗，展示当前档位（是否含深度清理）及预览类别与大小。
+- 修正卸载残留确认弹窗文案，与实际「连同目录本身一并删除」的行为保持一致，并注明不可撤销。
+- 系统垃圾、卸载残留、大文件删除按钮统一改为危险样式（红色），更新设置页说明文案。
+- `autopurge_ctl.sh` 接入 `log_purge_size` 配置用于日志轮转，收紧未知 `scan` 子命令透传，增强 `Cleanup_summary.json` 校验，移除未赋值变量 `fileorg`。
+- `auto_trigger.sh` 新增目录锁防止重复拉起守护进程，`stop_daemon` 超时补 `kill -9`，低空间触发改为仅在熄屏/待机状态独立检查，并记录执行日志与 1 MB 轮转。
+- `interval_daemon.sh` 对无效间隔配置降低重试与日志写入频率。
+- 仓库新增 `.gitattributes` 统一 LF 换行符。
+
+### 安装与升级
+
+从 GitHub Release 或 KernelSU 模块仓库更新。模块 ID 保持为 `Clear_Rubbish`。
 
 ## v5.1.1
 

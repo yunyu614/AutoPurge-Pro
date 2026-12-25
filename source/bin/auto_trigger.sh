@@ -17,6 +17,7 @@ MAIN_CONF="$CONFIG_DIR/配置.conf"
 LAST_AUTO="$CONFIG_DIR/Last_auto_clean"
 PID_FILE="$MODDIR/auto_trigger.pid"
 START_FILE="$MODDIR/auto_trigger.starttime"
+LOCK_DIR="$MODDIR/.auto_trigger.lock"
 SCRIPT_PATH="$MODDIR/bin/auto_trigger.sh"
 
 OFF_DELAY=600            # 熄屏满 10 分钟后才清理
@@ -76,8 +77,11 @@ stop_daemon() {
             sleep 1
             n=$((n + 1))
         done
+        kill -9 "$pid" 2>/dev/null
     fi
     rm -f "$PID_FILE" "$START_FILE" "$START_FILE.tmp"
+    rm -f "$LOCK_DIR/pid" 2>/dev/null
+    rmdir "$LOCK_DIR" 2>/dev/null
 }
 
 enabled_now() {
@@ -96,20 +100,58 @@ free_percent() {
 
 run_cleanup_now() {
     AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" \
-        /system/bin/sh "$MODDIR/Main.sh" >/dev/null 2>&1
+        /system/bin/sh "$MODDIR/Main.sh" >> "$MODDIR/auto_trigger.log" 2>&1
     date +%s > "$LAST_AUTO" 2>/dev/null
     chmod 644 "$LAST_AUTO" 2>/dev/null
 }
 
-run_loop() {
-    local off_since="" last_auto now state low_pct pct sleep_pid
+acquire_daemon_lock() {
+    local owner
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
+            rmdir "$LOCK_DIR" 2>/dev/null
+            return 1
+        }
+        return 0
+    fi
+    owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
+    if pid_is_daemon "$owner"; then
+        return 1
+    fi
+    rm -f "$LOCK_DIR/pid" 2>/dev/null
+    rmdir "$LOCK_DIR" 2>/dev/null
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
+            rmdir "$LOCK_DIR" 2>/dev/null
+            return 1
+        }
+        return 0
+    fi
+    return 1
+}
 
+release_daemon_lock() {
+    local owner
+    owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
+    if [ "$owner" = "$$" ]; then
+        rm -f "$LOCK_DIR/pid" 2>/dev/null
+        rmdir "$LOCK_DIR" 2>/dev/null
+    fi
+}
+
+run_loop() {
+    local off_since="" last_auto now state low_pct pct sleep_pid cleaned_this_tick
+
+    if ! acquire_daemon_lock; then
+        exit 0
+    fi
     if ! write_pid; then
+        release_daemon_lock
         exit 1
     fi
     RUNNING=1
     trap 'RUNNING=0' TERM INT HUP
-    trap 'kill ${sleep_pid:-0} 2>/dev/null; exit 0' EXIT
+    trap 'kill ${sleep_pid:-0} 2>/dev/null; release_daemon_lock; exit 0' EXIT
 
     while [ "$RUNNING" = 1 ]; do
         # 用 wait 等待子进程：收到停止信号时 trap 会立即执行，不必等 sleep 结束。
@@ -133,18 +175,23 @@ run_loop() {
         last_auto=$(cat "$LAST_AUTO" 2>/dev/null | tr -d ' \r\n')
         case "$last_auto" in ''|*[!0-9]*) last_auto=0 ;; esac
 
+        cleaned_this_tick=0
         if [ -n "$off_since" ] && [ $((now - off_since)) -ge "$OFF_DELAY" ] && \
            [ $((now - last_auto)) -ge "$OFF_INTERVAL" ]; then
             log_line "手机已熄屏一段时间，开始自动清理"
             run_cleanup_now
             off_since=""
-        else
+            cleaned_this_tick=1
+        fi
+
+        # 仅在熄屏/待机状态检查低空间触发，避免用户正在使用手机时引发卡顿
+        if [ "$cleaned_this_tick" -eq 0 ] && [ -n "$off_since" ]; then
             low_pct=$(getv low_storage_percent "$MAIN_CONF" "10")
             case "$low_pct" in ''|*[!0-9]*) low_pct=10 ;; esac
             if [ "$low_pct" -gt 0 ]; then
                 pct=$(free_percent)
                 if [ -n "$pct" ] && [ "$pct" -lt "$low_pct" ] && [ $((now - last_auto)) -ge "$LOW_INTERVAL" ]; then
-                    log_line "可用空间低于 ${low_pct}%，开始自动清理"
+                    log_line "熄屏且可用空间低于 ${low_pct}%（当前 ${pct}%），开始自动清理"
                     run_cleanup_now
                 fi
             fi
@@ -154,12 +201,18 @@ run_loop() {
     if [ "$(read_pid)" = "$$" ]; then
         rm -f "$PID_FILE" "$START_FILE"
     fi
+    release_daemon_lock
     log_line "自动触发守护已退出"
 }
 
 log_line() {
-    local log="$MODDIR/auto_trigger.log"
+    local log="$MODDIR/auto_trigger.log" size
     [ -f "$log" ] || : > "$log" 2>/dev/null
+    size=$(wc -c < "$log" 2>/dev/null | tr -d ' ')
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+    if [ "$size" -gt 1048576 ]; then
+        mv -f "$log" "$log.1" 2>/dev/null && : > "$log"
+    fi
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$log" 2>/dev/null
     chmod 600 "$log" 2>/dev/null
 }

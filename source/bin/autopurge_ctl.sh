@@ -1092,9 +1092,17 @@ EOF_STATS2
         rm -f "$stats_tmp"
     fi
     chmod 644 "$HISTORY_LOG" "$COUNTER_FILE" "$CLEAR_LOG" 2>/dev/null
-    # 清理完成并同步历史明细后再轮转，避免影响本轮日志差量解析。
-    rotate_log_file "$CLEAR_LOG" 1048576
-    rotate_log_file "$HISTORY_LOG" 1048576
+    # 清理完成并同步历史明细后再轮转，避免影响本轮日志差量解析；按 log_purge_size 配置决定阈值。
+    local log_limit_bytes=2097152
+    case "$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")" in
+        512K) log_limit_bytes=524288 ;;
+        1M)   log_limit_bytes=1048576 ;;
+        2M)   log_limit_bytes=2097152 ;;
+        5M)   log_limit_bytes=5242880 ;;
+        10M)  log_limit_bytes=10485760 ;;
+    esac
+    rotate_log_file "$CLEAR_LOG" "$log_limit_bytes"
+    rotate_log_file "$HISTORY_LOG" "$log_limit_bytes"
     sync_module_status
     printf '{"status":"ok","run_files":%s,"run_dirs":%s,"freed_bytes":%s,"freed_kb":%s,"time":"%s"}\n' "$run_files" "$run_dirs" "$RUN_FREED_BYTES" "$freed_kb" "$now_str"
 }
@@ -1339,7 +1347,7 @@ crond_running() {
 
 get_status_json() {
     init_env
-    local master timed mt logc logsize modres fileorg blacklistc apk deepc englists
+    local master timed mt logc logsize modres blacklistc apk deepc englists
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
     mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
@@ -1361,7 +1369,6 @@ get_status_json() {
     mt=$(norm_bool "$mt" true)
     logc=$(norm_bool "$logc" true)
     modres=$(norm_bool "$modres" false)
-    fileorg=$(norm_bool "$fileorg" false)
     blacklistc=$(norm_bool "$blacklistc" true)
     apk=$(norm_bool "$apk" true)
     deepc=$(norm_bool "$deepc" true)
@@ -1647,9 +1654,9 @@ cleanup_status() {
         fi
     fi
     local summary="null"
-    if [ -s "$CLEAN_SUMMARY" ]; then
-        summary=$(head -c 20000 "$CLEAN_SUMMARY" 2>/dev/null | tr -d '\n')
-        case "$summary" in '{'*) ;; *) summary="null" ;; esac
+    if [ -s "$CLEAN_SUMMARY" ] && [ ! -L "$CLEAN_SUMMARY" ]; then
+        summary=$(head -c 20000 "$CLEAN_SUMMARY" 2>/dev/null | tr -d '\r\n')
+        case "$summary" in '{'*'}') ;; *) summary="null" ;; esac
     fi
     case "$state" in
         running) echo '{"status":"running"}' ;;
@@ -1835,7 +1842,8 @@ scan_cmd() {
             "$eng" dir "$target"
             ;;
         *)
-            "$eng" "$what"
+            echo '{"ok":false,"error":"unsupported_scan_command"}'
+            return 1
             ;;
     esac
 }

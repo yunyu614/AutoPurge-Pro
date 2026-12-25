@@ -929,7 +929,7 @@ function toggleCorpse(index, on) {
 async function cleanCorpse() {
   if (STATE.corpseTruncated || STATE.corpseErrors > 0) { toast("卸载残留扫描不完整或存在读取异常，已阻止清理；请重新扫描"); return; }
   if (!STATE.corpsePicked.size) { toast("没有选中残留"); return; }
-  if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？将清空所选目录内容并保留目录本身，不动其他路径。`)) return;
+  if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？将清空所选目录内容并将目录本身一并删除，删除不可撤销，不动其他路径。`)) return;
   const paths = [...STATE.corpsePicked].filter((p) =>
     STATE.corpse.some((x) => x.path === p && (x.cleanup_allowed === true || x.manual_confirm_only === true)));
   if (!paths.length) { toast("没有可人工确认的残留目录"); return; }
@@ -1948,7 +1948,6 @@ async function loadListPreview() {
   }
 }
 
-/* ---------- 排除应用 ---------- */
 /* ---------- 日志 ---------- */
 async function loadLogs() {
   if (!Bridge.ready) { document.getElementById("logView").textContent = "未连接 Root"; return; }
@@ -2068,6 +2067,20 @@ async function triggerCleanup(mode) {
   if (ONETAP.running) { toast("已有清理任务运行中，请稍候"); return; }
   // 模式只接受固定值，不把任何外部输入拼进命令行
   const safeMode = mode === "all" ? "all" : "manual";
+  const deepOn = !(STATE.status && STATE.status.config && STATE.status.config.deep_cleaning === false);
+  const preview = ONETAP.data;
+  const lines = [`确认立即执行一键清理（${deepOn ? "包含深度清理" : "仅基础清理"}）？`];
+  if (preview && typeof preview.total_bytes === "number") {
+    lines.push(`预计可清理：${fmt(preview.total_bytes || 0)}`);
+    const cats = Array.isArray(preview.categories) ? preview.categories.slice(0, 6) : [];
+    if (cats.length) {
+      lines.push(cats.map((c) => `· ${c.label || c.category || ""}：${fmt(c.size || 0)}`).join("\n"));
+    }
+  } else {
+    lines.push("当前未完成预览扫描，将按已开启的开关直接清理。");
+  }
+  lines.push("删除不可撤销，是否继续？");
+  if (!confirm(lines.join("\n"))) return;
   ONETAP.running = true;
   const resultBox = document.getElementById("otResult");
   if (resultBox) resultBox.hidden = true;

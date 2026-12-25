@@ -48,7 +48,8 @@ mk "$PKG_DIR/cache/new.bin" abc
 mk "$PKG_DIR/code_cache/x.dex" dex
 mk "$PKG_DIR/files/logs/old.log" oldlog; old "$PKG_DIR/files/logs/old.log"
 mk "$PKG_DIR/files/logs/today.log" todaylog
-mk "$PKG_DIR/files/upgrade/app.apk" apk
+mk "$PKG_DIR/files/upgrade/app.apk" apk; old "$PKG_DIR/files/upgrade/app.apk"
+mk "$PKG_DIR/files/upgrade/today.apk" newapk
 mk "$PKG_DIR/files/keep.txt" keep
 mk "$PKG_DIR/files/databases/important.db" db
 mk "$PKG_DIR/files/backup/database_dump.sql" dump
@@ -175,6 +176,7 @@ EOF
 check "old log removed" gone "$PKG_DIR/files/logs/old.log"
 check "today's log kept by age rule" exists "$PKG_DIR/files/logs/today.log"
 check "upgrade package removed" gone "$PKG_DIR/files/upgrade/app.apk"
+check "today's upgrade package kept by age rule" exists "$PKG_DIR/files/upgrade/today.apk"
 check "upgrade directory itself kept" exists "$PKG_DIR/files/upgrade"
 check "code cache contents removed" gone "$PKG_DIR/code_cache/x.dex"
 check "web cache contents removed" gone "$PKG_DIR/app_webview/Default/Cache/Cache_Data"

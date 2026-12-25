@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro v5.1.1 间隔调度守护
+# AutoPurge Pro v5.1.2 间隔调度守护
 # Author: liancan
 #
 # 为什么不用 crond 的 */N：
@@ -234,6 +234,7 @@ run_loop() {
     RUNNING=1
     trap 'RUNNING=0' TERM INT HUP
 
+    local bad_cfg_count=0
     log_line "间隔守护已启动（PID $$）"
     while [ "$RUNNING" = 1 ]; do
         if ! enabled_now; then
@@ -248,10 +249,14 @@ run_loop() {
         [ -n "$n" ] || n=6
         [ -n "$unit" ] || unit=hour
         secs="$(interval_seconds "$n" "$unit")" || {
-            log_line "间隔配置无效（$n $unit），60 秒后重试"
-            sleep 60
+            bad_cfg_count=$((bad_cfg_count + 1))
+            if [ "$bad_cfg_count" -eq 1 ]; then
+                log_line "间隔配置无效（$n $unit），等待配置修正后继续"
+            fi
+            sleep 300
             continue
         }
+        bad_cfg_count=0
         sig="$mode:v$SCHED_VERSION:$n:$unit"
         now="$(date +%s)"
         old_sig="$(state_get sig)"
