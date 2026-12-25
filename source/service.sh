@@ -5,9 +5,12 @@
 while [ "$(getprop 'sys.boot_completed')" != '1' ]; do sleep 2; done
 while [ "$(getprop 'init.svc.bootanim')" != 'stopped' ]; do sleep 2; done
 
-# 等待存储挂载完成
+# 等待存储挂载完成。最多等 5 分钟：存储损坏或没有权限时不再无限等待。
+waited=0
 until [ -d "/sdcard/Android" ] && [ -w "/sdcard" ]; do
     sleep 2
+    waited=$((waited + 1))
+    [ "$waited" -lt 150 ] || break
 done
 
 MODDIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"

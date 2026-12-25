@@ -30,7 +30,8 @@ cleanup() {
     rm -rf /data/anr /data/log /data/system/dropbox
     rm -f /data/system/keep.txt
     rmdir /data/system 2>/dev/null || true
-    rm -rf /data/media/0/Android /data/user_de/0/com.autopurge.test
+    rm -rf /data/media/0/Android /data/user_de/0/com.autopurge.test /data/user/0/com.tencent.mm
+    rm -rf /data/media/0/DCIM /data/media/0/.trashed-* /data/log/star_log
     rmdir /data/media/0/Android/data /data/media/0/Android /data/media/0 /data/media \
         /data/user_de/0 /data/user_de /data/user/0 /data/user /data 2>/dev/null || true
 }
@@ -70,6 +71,7 @@ cat > "$SYSRULES" <<'EOF'
 [common]
 /data/anr|L2|ANR traces
 /data/log|L2|System log
+/data/log/*_log|L2|Star log
 /data/system/dropbox|L2|Dropbox
 /data/local/tmp|L3|Manual only
 [protected]
@@ -80,6 +82,12 @@ printf 'anr' > /data/anr/trace.txt
 printf 'log' > /data/log/a.log
 printf 'drop' > /data/system/dropbox/d.txt
 printf 'other' > /data/system/keep.txt
+# 通配规则的目标，以及共享存储上的回收站和相册
+mkdir -p /data/log/star_log /data/media/0/.trashed-1 /data/media/0/DCIM/.trashed-2
+printf 'star' > /data/log/star_log/entry
+printf 'trash' > /data/media/0/.trashed-1/old.txt
+printf 'trash' > /data/media/0/DCIM/.trashed-2/old.txt
+printf 'photo' > /data/media/0/DCIM/photo.jpg
 
 pass=0
 fail=0
@@ -245,6 +253,42 @@ check "list dry-run changed nothing" exists "$PKG_DIR/files/listcache/x"
 check "listed cache cleaned" gone "$PKG_DIR/files/listcache/x"
 check "listed directory kept" exists "$PKG_DIR/files/listcache"
 check "database still kept" exists "$PKG_DIR/files/databases/important.db"
+
+echo "== 7. system wildcard rules match, and the recycle bin is emptied"
+check "wildcard rule target cleaned by runclean" gone "/data/log/star_log/entry"
+check "recycle bin at storage root emptied" gone "/data/media/0/.trashed-1/old.txt"
+check "recycle bin beside photos emptied" gone "/data/media/0/DCIM/.trashed-2/old.txt"
+check "photos in DCIM kept" exists "/data/media/0/DCIM/photo.jpg"
+check "recycle bin directory removed" gone "/data/media/0/.trashed-1"
+
+echo "== 8. an unreadable whitelist stops deletion"
+printf 'x' > "$PKG_DIR/cache/blocked.bin"
+if "$BIN" clean --apply --whitelist "$WORK/missing_whitelist.conf" --rules "$SYSRULES" <<EOF > "$WORK/wl.json"
+$PKG_DIR/cache
+EOF
+then
+    echo "FAIL: clean should refuse to run without a readable whitelist"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+check "cache kept when whitelist is unreadable" exists "$PKG_DIR/cache/blocked.bin"
+
+echo "== 9. chat media is cleaned by age in runclean"
+printf 'com.tencent.mm 10124 0 /data/user/0/com.tencent.mm default 3003\n' >> "$LIST"
+mk "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/old.jpg" oldpic; touch -d '60 days ago' "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/old.jpg"
+mk "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/new.jpg" newpic
+"$BIN" runclean --apply --tier basic,deep,special --special-age 30 --deep-rules "$RULES" --packages "$LIST" \
+    --whitelist "$WL" --rules "$SYSRULES" > "$WORK/run3.json"
+check "chat image older than 30 days removed" gone "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old.jpg"
+check "recent chat image kept" exists "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/new.jpg"
+printf '%s\n' "/data/user/0/com.tencent.mm/MicroMsg" > "$WL"
+mk "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg" oldpic2
+old "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg"; touch -d '60 days ago' "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg"
+"$BIN" runclean --apply --tier basic,deep,special --special-age 30 --deep-rules "$RULES" --packages "$LIST" \
+    --whitelist "$WL" --rules "$SYSRULES" > "$WORK/run4.json"
+check "whitelisted chat image kept even for special rules" exists "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg"
+: > "$WL"
 
 echo
 echo "engine tests: $pass passed, $fail failed"

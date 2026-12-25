@@ -387,7 +387,9 @@ jobs:
           assert 'return !STATE.cacheTruncated && !!it && it.partial !== true;' in js
           assert 'function togglePick(i, on) {\n  const it = STATE.cache[i];\n  if (!cacheItemSelectable(it)) return;' in js
           assert 'function selectAllApps(on) {\n  if (on && STATE.cacheTruncated)' in js
-          assert 'if (!match || it.partial === true) return;' in js
+          # Select-all now covers the full filtered list (including rows not shown yet); apps whose
+          # cache could not be read completely are still excluded.
+          assert 'if (!cacheMatches(it, f) || it.partial === true) return;' in js
           assert 'disabled = n === 0 || STATE.cacheTruncated;' in js
           assert 'if (full.truncated === true)' in js
           # Row handlers carry an array index, never a package name or a path.

@@ -167,6 +167,25 @@
           <div class="row-text"><h4>用引擎执行名单</h4><p>先预演黑名单和 MT 名单，逐条通过保护规则后再删除</p></div>
           <label class="switch"><input type="checkbox" id="swEngineLists" onchange="toggleSwitch('engine_lists', this.checked)" /><span></span></label>
         </div>
+        <div class="row-item">
+          <div class="row-text"><h4>强力模式</h4><p>每次自动清理都执行深度清理；熄屏时会先停止不受保护的应用，再清理它们的代码缓存和插件。默认关闭。</p></div>
+          <label class="switch"><input type="checkbox" data-strong-mode onchange="toggleStrongMode(this.checked)" /><span></span></label>
+        </div>
+        <div class="row-item col">
+          <div class="row-text">
+            <h4>聊天媒体自动清理</h4>
+            <p>只清理超过所选天数以前的微信、QQ 聊天图片和视频，删除后无法恢复。选“不自动清理”则只保留手动勾选。</p>
+            <p class="warn-text" data-chat-warn hidden></p>
+          </div>
+          <select class="input setting-select" data-chat-media-days onchange="setChatMediaDays(this.value)" aria-label="聊天媒体自动清理">
+            <option value="0">不自动清理</option>
+            <option value="30">30 天前</option>
+            <option value="60">60 天前</option>
+            <option value="90">90 天前</option>
+            <option value="180">180 天前</option>
+            <option value="365">365 天前</option>
+          </select>
+        </div>
         <div class="btn-row" style="margin-top:10px">
           <button class="btn" onclick="applyServices()">应用并启动服务</button>
         </div>
@@ -366,6 +385,28 @@
       <button class="mine-shortcut" onclick="switchPage('rules')"><span class="mine-shortcut-icon">◇</span><span><strong>安全规则</strong><small>黑名单、白名单与 MT 名单</small></span><b>›</b></button>
       <button class="mine-shortcut" onclick="switchPage('settings')"><span class="mine-shortcut-icon">⚙</span><span><strong>自动维护与设置</strong><small>计划任务、主题和界面选项</small></span><b>›</b></button>
       <button class="mine-shortcut" onclick="switchPage('logs')"><span class="mine-shortcut-icon">≡</span><span><strong>清理历史与日志</strong><small>任务记录、运行日志和诊断</small></span><b>›</b></button>
+    </div>
+    <div class="mine-section-label">清理选项</div>
+    <div class="panel mine-options">
+      <div class="row-item">
+        <div class="row-text"><h4>强力模式</h4><p>每次自动清理都执行深度清理；熄屏时会先停止不受保护的应用，再清理它们的代码缓存和插件。默认关闭。</p></div>
+        <label class="switch"><input type="checkbox" data-strong-mode onchange="toggleStrongMode(this.checked)" /><span></span></label>
+      </div>
+      <div class="row-item col">
+        <div class="row-text">
+          <h4>聊天媒体自动清理</h4>
+          <p>只清理超过所选天数以前的微信、QQ 聊天图片和视频，删除后无法恢复。选“不自动清理”则只保留手动勾选。</p>
+          <p class="warn-text" data-chat-warn hidden></p>
+        </div>
+        <select class="input setting-select" data-chat-media-days onchange="setChatMediaDays(this.value)" aria-label="聊天媒体自动清理">
+          <option value="0">不自动清理</option>
+          <option value="30">30 天前</option>
+          <option value="60">60 天前</option>
+          <option value="90">90 天前</option>
+          <option value="180">180 天前</option>
+          <option value="365">365 天前</option>
+        </select>
+      </div>
     </div>
     <div class="mine-section-label">使用须知</div>
     <div class="mine-disclaimer-card">

@@ -107,14 +107,41 @@
     var loading = loadingWords.some(function (word) { return text.indexOf(word) >= 0; });
     el.classList.toggle("is-loading", loading);
   }
+  /* 只标记“变化记录里出现的那一个”提示元素，不再每次变化都 querySelectorAll 整个页面；
+   * 界面代码都是用 textContent / innerHTML 整体替换内容，只听 childList 就够了。 */
+  function isHintNode(node) {
+    return node && node.nodeType === 1 && node.classList && (node.classList.contains("empty") || node.classList.contains("scan-hint"));
+  }
+
+  var pendingHints = [];
+  var hintFrame = 0;
+  function flushHints() {
+    hintFrame = 0;
+    var list = pendingHints;
+    pendingHints = [];
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (el.isConnected) markLoading(el);
+    }
+  }
+
   var loadingObserver = new MutationObserver(function (records) {
     for (var i = 0; i < records.length; i++) {
-      var target = records[i].target;
-      if (target && target.closest && target.closest(".metric-value")) continue; // 数字滚动的逐帧更新不算
-      document.querySelectorAll(".empty, .scan-hint").forEach(markLoading);
-      return;
+      var record = records[i];
+      // 波纹是自己插入的 span，和提示文字无关
+      if (record.target.classList && record.target.classList.contains("ripple")) continue;
+      if (isHintNode(record.target)) {
+        pendingHints.push(record.target);
+        continue;
+      }
+      for (var j = 0; j < record.addedNodes.length; j++) {
+        if (isHintNode(record.addedNodes[j])) pendingHints.push(record.addedNodes[j]);
+      }
     }
+    if (pendingHints.length && !hintFrame) hintFrame = requestAnimationFrame(flushHints);
   });
-  loadingObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+  /* 监听范围从 body 缩到页面内容区；底栏、顶栏、弹出提示的变化都不再触发回调 */
+  var contentRoot = document.querySelector(".page-wrap") || document.body;
+  loadingObserver.observe(contentRoot, { childList: true, subtree: true });
   document.querySelectorAll(".empty, .scan-hint").forEach(markLoading);
 })();

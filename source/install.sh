@@ -15,22 +15,29 @@ LATESTARTSERVICE=true
 
 read_key_event() {
     # 读取一条输入事件，仅输出 EV_KEY 行（形如 "KEY_VOLUMEUP DOWN"），其余行为空
+    # GETEVENT_TIMEOUT 非 0 时最多等这么多秒，避免用户不在场时安装无限期卡住
     local line
-    line=$(getevent -qlc 1 2>/dev/null) || return 1
+    if [ -n "${GETEVENT_TIMEOUT:-}" ]; then
+        line=$(timeout "$GETEVENT_TIMEOUT" getevent -qlc 1 2>/dev/null) || return 1
+    else
+        line=$(getevent -qlc 1 2>/dev/null) || return 1
+    fi
     set -- $line
     [ "$2" = "EV_KEY" ] || return 0
     printf '%s %s\n' "$3" "$4"
 }
 
 wait_volume_key() {
-    # 阻塞直到一次完整的音量键按压结束；音量+ 返回 0，音量- 返回 1
+    # 阻塞直到一次完整的音量键按压结束；音量+ 返回 0，音量- 返回 1，
+    # 读不到音量键（环境不支持或连续超时）返回 2，调用方应采用模板默认值
     local pressed="" ev fails=0
+    GETEVENT_TIMEOUT=20
     while [ -z "$pressed" ]; do
         ev=$(read_key_event) || {
             fails=$((fails + 1))
-            if [ "$fails" -ge 10 ]; then
+            if [ "$fails" -ge 3 ]; then
                 ui_print " - 音量键读取失败，采用模板默认配置"
-                return 1
+                return 2
             fi
             sleep 1
             continue
@@ -42,6 +49,7 @@ wait_volume_key() {
         esac
     done
     # 消费本次按压剩余事件（含松开/REPEAT），保证一次按压只回答一个问题
+    GETEVENT_TIMEOUT=""
     while :; do
         ev=$(read_key_event) || break
         set -- $ev
@@ -67,7 +75,7 @@ choose_key() {
     # 环境不支持 getevent 时直接采用模板默认值，避免安装卡死
     if ! command -v getevent >/dev/null 2>&1; then
         ui_print " - 当前环境不支持音量键选择，采用默认配置"
-        return 1
+        return 2
     fi
     wait_volume_key
 }
@@ -77,28 +85,22 @@ ask_feature() {
     ui_print ""
     ui_print ">> [$1] 是否开启【$2】？"
     ui_print "      $3"
-    # $4=读取不到音量键时采用的默认值（模板默认开启）
-    if choose_key; then
+    # 读不到音量键时保持模板默认值（开启），不能把全部功能都关掉。
+    choose_key
+    case $? in
+        0)
         ui_print "      -> 状态: [开启]"
         ASK_RESULT="true"
-    else
-        ui_print "      -> 状态: [关闭]"
-        ASK_RESULT="false"
-    fi
-}
-
-ask_feature_default() {
-    # 与 ask_feature 相同，但音量键读取失败时保持模板默认值，而不是把功能全部关掉
-    ui_print ""
-    ui_print ">> [$1] 是否开启【$2】？"
-    ui_print "      $3"
-    if command -v getevent >/dev/null 2>&1 && wait_volume_key; then
-        ui_print "      -> 状态: [开启]"
+        ;;
+        2)
+        ui_print "      -> 状态: [开启]（默认）"
         ASK_RESULT="true"
-    else
+        ;;
+        *)
         ui_print "      -> 状态: [关闭]"
         ASK_RESULT="false"
-    fi
+        ;;
+    esac
 }
 
 print_modname() {

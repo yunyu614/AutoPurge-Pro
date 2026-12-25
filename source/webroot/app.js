@@ -20,6 +20,8 @@ const FILES = {
 };
 
 const PAGE_SIZE = 50;
+/* 重复文件、专项清理、名单预览这些一次可能上千条的列表：每批最多显示这么多，其余点“显示更多” */
+const LIST_PAGE = 100;
 
 const APP_NAMES = {
   "com.tencent.mm": "微信", "com.tencent.mobileqq": "QQ", "com.tencent.tim": "TIM",
@@ -81,9 +83,12 @@ const STATE = {
   dupItems: [],
   dupPicked: new Set(),
   dupIncomplete: false,
+  dupShown: LIST_PAGE,
+  listPreview: { items: [], shown: 0 },
   rules: { type: "blacklist", lines: [], raw: [], ruleAt: [], eol: "\n" },
   logCategory: "clean",
   config: null,
+  ruleSeq: 0, // 名单读取的请求序号：切换名单后，旧请求的返回直接丢弃
   deep: newTierState(),
   special: newTierState(),
 };
@@ -214,6 +219,7 @@ function switchPage(id) {
   if (p) p.classList.add("active");
   if (t) t.classList.add("active");
   if (id === "overview") { refreshOverview(); loadOneTapPreview(); }
+  if (id === "mine") refreshOverview(true); // “我的”页有清理选项，每次进入都读取最新配置
   if (id === "clean") loadDeepSwitch();
   if (id === "rules") loadRuleFile();
   if (id === "settings") loadSchedule();
@@ -288,6 +294,7 @@ async function _refreshOverviewInner() {
   set("swMtClean", "mt_cleaning"); set("swLogClean", "log_cleaning");
   set("swModResidue", "module_residue_cleaning"); set("swApkClean", "apk_cleaning");
   set("swTimed", "timed_cleaning"); set("swDeep", "deep_cleaning"); set("swEngineLists", "engine_lists");
+  renderExtraSettings();
   const on = cfg.master_switch === true;
   const el = document.getElementById("autoState");
   if (el) el.textContent = on ? "全部自动任务已启用" : "已关闭，不会自动清理";
@@ -519,6 +526,11 @@ async function scanFiles() {
       (errors ? " · 跳过/读取失败 " + errors + " 处" : "");
   } catch (e) {
     hint.textContent = "扫描失败：" + String(e.message || e).slice(0, 100);
+    // 失败后不能停在“扫描中…”：清掉旧统计，列表明确显示失败
+    ["fileCount", "fileBytes", "fileTopCount"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = "—"; });
+    const types = document.getElementById("fileTypes");
+    if (types) types.innerHTML = "";
+    document.getElementById("fileTopList").innerHTML = '<div class="empty">扫描失败，没有可显示的大文件</div>';
   } finally {
     btn.disabled = false;
   }
@@ -565,6 +577,30 @@ function resetDupState() {
   STATE.dupItems = [];
   STATE.dupPicked.clear();
   STATE.dupIncomplete = false;
+  STATE.dupShown = LIST_PAGE;
+}
+
+/* 分批显示的列表共用的“显示更多”行：还有 remain 条没显示时追加一个按钮，点它再调 renderFn。
+ * 用 addEventListener 而不是拼行内事件，回调函数不经过字符串。 */
+function moreRowHtml(remain, label) {
+  return '<div class="btn-row more-row"><button type="button" class="btn tiny">' +
+    esc(label) + "（还有 " + remain + " 项）</button></div>";
+}
+
+/* 把 html 插到 box 末尾（一次性插入），需要时在最后补“显示更多”并绑定 renderFn。 */
+function appendBatch(box, html, remain, label, renderFn) {
+  if (html) box.insertAdjacentHTML("beforeend", html);
+  if (remain <= 0) return;
+  box.insertAdjacentHTML("beforeend", moreRowHtml(remain, label));
+  const btn = box.querySelector(".more-row:last-child > button");
+  if (btn) btn.addEventListener("click", renderFn);
+}
+
+/* 分批列表重绘时保留滚动位置。 */
+function keepScroll(box, fn) {
+  const top = box.scrollTop;
+  fn();
+  box.scrollTop = top;
 }
 
 function applyDuplicateScan(d) {
@@ -603,14 +639,23 @@ function dupFileHtml(f) {
 function renderDupList() {
   const box = document.getElementById("duplicateList");
   if (!box) return;
-  box.innerHTML = STATE.dupGroups.map((g, gi) => {
+  /* 重复组按批显示：先显示 dupShown 组，其余点“显示更多” */
+  const groups = STATE.dupGroups.slice(0, STATE.dupShown);
+  box.innerHTML = groups.map((g, gi) => {
     // 可回收的是除保留的一份之外的部分
     const reclaim = g.files.length > 1 ? g.size * (g.files.length - 1) : 0;
     return '<div class="row-item dup-group"><div class="row-text"><h4>重复组 ' + (gi + 1) + " · " + g.files.length +
       " 个文件 · 每份 " + fmt(g.size) + '</h4><div class="dup-files">' + g.files.map(dupFileHtml).join("") +
       '</div></div><strong>' + fmt(reclaim) + "</strong></div>";
   }).join("") || '<div class="empty">没有发现符合条件的重复文件</div>';
+  appendBatch(box, "", STATE.dupGroups.length - groups.length, "显示更多", showMoreDup);
   updateDupSummary();
+}
+
+function showMoreDup() {
+  STATE.dupShown = Math.min(STATE.dupGroups.length, STATE.dupShown + LIST_PAGE);
+  const box = document.getElementById("duplicateList");
+  if (box) keepScroll(box, renderDupList);
 }
 
 function updateDupSummary() {
@@ -717,9 +762,28 @@ async function resetCacheList() {
   STATE.cacheMatched = Number(d.matched || 0);
   STATE.appTotal = Number(d.scanned_apps || 0);
   STATE.cacheAll = Array.isArray(d.items) ? d.items : [];
-  STATE.cache = STATE.cacheAll.slice(0, PAGE_SIZE);
+  applyCacheFilter(0);
+}
+
+/* 搜索过滤的是完整列表 cacheAll，过滤后再分页；STATE.cache 只是当前显示出来的那一页。 */
+function cacheMatches(it, f) {
+  if (!f) return true;
+  const pkg = String(it.package || "").toLowerCase();
+  return pkg.includes(f) || appName(it.package).toLowerCase().includes(f);
+}
+
+function cacheFilterText() {
+  return (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
+}
+
+/* from=0 表示从头开始（新扫描或搜索词变了），否则在已显示的后面继续追加。 */
+function applyCacheFilter(from) {
+  const f = cacheFilterText();
+  const matched = STATE.cacheAll.filter((it) => cacheMatches(it, f));
+  const next = matched.slice(from, from + PAGE_SIZE);
+  if (from === 0) STATE.cache = next; else STATE.cache.push(...next);
   STATE.cacheShown = STATE.cache.length;
-  STATE.cacheHasMore = STATE.cacheShown < STATE.cacheAll.length;
+  STATE.cacheHasMore = STATE.cacheShown < matched.length;
   renderCacheList();
 }
 
@@ -728,17 +792,9 @@ async function loadMoreCache() {
   if (!btn || btn.disabled) return;
   btn.disabled = true;
   try {
-    const next = STATE.cacheAll.slice(STATE.cacheShown, STATE.cacheShown + PAGE_SIZE);
-    if (!next.length) {
-      STATE.cacheHasMore = false;
-      renderCacheList();
-      toast("没有更多了");
-    } else {
-      STATE.cache.push(...next);
-      STATE.cacheShown += next.length;
-      STATE.cacheHasMore = STATE.cacheShown < STATE.cacheAll.length;
-      renderCacheList();
-    }
+    if (!STATE.cacheHasMore) { toast("没有更多了"); return; }
+    applyCacheFilter(STATE.cacheShown);
+    if (!STATE.cacheHasMore) toast("已显示全部");
   } catch (e) {
     toast(`加载失败：${String(e.message || e).slice(0, 90)}`);
   } finally {
@@ -749,7 +805,7 @@ async function loadMoreCache() {
 let _filterTimer = null;
 function onFilterInput() {
   clearTimeout(_filterTimer);
-  _filterTimer = setTimeout(renderCacheList, 220);
+  _filterTimer = setTimeout(() => applyCacheFilter(0), 220);
 }
 
 /* 应用缓存的选择规则：只有“没有读完”（partial）的应用不可选；运行中的应用可以选，只加标记。
@@ -766,13 +822,14 @@ function cacheCleanableSize() {
 
 function renderCacheList() {
   const box = document.getElementById("appList");
-  const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
-  const match = (x) => !f || String(x.package || "").toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f);
+  const f = cacheFilterText();
+  const matched = f ? STATE.cacheAll.filter((it) => cacheMatches(it, f)).length : 0;
   /* 行内事件只传序号：序号指向 STATE.cache，包名不拼进脚本字符串。 */
-  const list = STATE.cache.map((it, i) => ({ it, i })).filter((x) => match(x.it));
+  const list = STATE.cache.map((it, i) => ({ it, i }));
 
   document.getElementById("cacheCount").textContent = STATE.cacheTruncated
     ? `不完整 · ${STATE.cacheShown} 项`
+    : f ? `${STATE.cacheShown} / ${matched}`
     : (Number.isFinite(STATE.cacheMatched) && STATE.cacheMatched ? `${STATE.cacheShown} / ${STATE.cacheMatched}` : String(STATE.cacheShown));
   const total = Number(STATE.cacheTotal || 0);
   document.getElementById("sumCache").textContent = fmt(cacheCleanableSize() !== total ? cacheCleanableSize() : total);
@@ -785,7 +842,10 @@ function renderCacheList() {
     return;
   }
 
-  box.innerHTML = list.map(({ it, i }) => {
+  /* 整个列表用 DocumentFragment 一次性插入，避免逐行插入造成多次重排。 */
+  const frag = document.createDocumentFragment();
+  const holder = document.createElement("div");
+  holder.innerHTML = list.map(({ it, i }) => {
     const on = STATE.selected.has(it.package);
     const ic = iconOf(it.package);
     const partial = it.partial === true;
@@ -803,6 +863,23 @@ function renderCacheList() {
         <div class="app-size ${it.size > 1073741824 ? "big" : ""}">${fmt(it.size)}</div>
       </div>`;
   }).join("");
+  while (holder.firstChild) frag.appendChild(holder.firstChild);
+  box.textContent = "";
+  box.appendChild(frag);
+  updateSelSummary();
+}
+
+/* 全选、取消选择只改已有行的 class 和复选框，不重建列表。 */
+function syncCacheSelection() {
+  const box = document.getElementById("appList");
+  if (!box) return;
+  box.querySelectorAll(".app-row[data-i]").forEach((row) => {
+    const it = STATE.cache[Number(row.dataset.i)];
+    const on = !!it && STATE.selected.has(it.package);
+    row.classList.toggle("picked", on);
+    const input = row.querySelector('.app-check input[type="checkbox"]');
+    if (input && input.checked !== on) input.checked = on;
+  });
   updateSelSummary();
 }
 
@@ -833,19 +910,20 @@ function togglePick(i, on) {
   updateSelSummary();
 }
 
+/* 全选 / 清空作用于搜索过滤后的完整结果，包括还没点“加载更多”显示出来的部分。 */
 function selectAllApps(on) {
   if (on && STATE.cacheTruncated) { toast("缓存扫描不完整，暂不能选择清理；请重新扫描"); return; }
-  const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
-  STATE.cache.forEach((it) => {
-    const match = !f || it.package.toLowerCase().includes(f) || appName(it.package).toLowerCase().includes(f);
-    if (!match || it.partial === true) return; // 没有读完的应用不参与全选
+  const f = cacheFilterText();
+  STATE.cacheAll.forEach((it) => {
+    if (!cacheMatches(it, f) || it.partial === true) return; // 没有读完的应用不参与全选
     if (on) STATE.selected.add(it.package); else STATE.selected.delete(it.package);
   });
-  renderCacheList();
+  syncCacheSelection();
 }
 
 function updateSelSummary() {
-  const picked = STATE.cache.filter((x) => STATE.selected.has(x.package) && x.partial !== true);
+  // 选择可能包含尚未显示出来的条目，所以按完整列表统计
+  const picked = STATE.cacheAll.filter((x) => STATE.selected.has(x.package) && x.partial !== true);
   const n = picked.length;
   const total = picked.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("selSummary").textContent = n ? `已选 ${n} 个 · ${fmt(total)}` : "未选择";
@@ -1194,6 +1272,9 @@ function deepGroupHtml(st, g) {
 function specialGroupHtml(st, g) {
   const closed = st.closed.has(g.cat);
   const on = st.pickedCats.has(g.cat);
+  /* 组内条目按批显示，每批最多 LIST_PAGE 条 */
+  const shown = st.shown[g.cat] || LIST_PAGE;
+  const visible = g.items.slice(0, shown);
   return '<div class="cat-group' + (closed ? " closed" : "") + (on ? " picked" : "") + '" data-cat="' + g.ci + '">' +
     '<div class="cat-head">' +
       '<label class="app-check"><input type="checkbox"' + (on ? " checked" : "") +
@@ -1204,8 +1285,11 @@ function specialGroupHtml(st, g) {
       "</button>" +
     "</div>" +
     (closed ? "" : '<div class="cat-items">' +
-      g.items.map((x) => tierRowHtml(x.it, -1, false, false)).join("") +
+      visible.map((x) => tierRowHtml(x.it, -1, false, false)).join("") +
       g.blocked.map(tierBlockedRowHtml).join("") +
+      (g.items.length > shown
+        ? '<div class="btn-row"><button class="btn tiny" onclick="showMoreSpecial(' + g.ci + ')">显示更多（还有 ' + (g.items.length - shown) + " 项）</button></div>"
+        : "") +
     "</div>") +
   "</div>";
 }
@@ -1344,6 +1428,14 @@ function showMoreDeep(ci) {
   if (!c) return;
   st.shown[c.category] = (st.shown[c.category] || DEEP_PAGE) + DEEP_PAGE;
   rerenderTierList("deep");
+}
+
+function showMoreSpecial(ci) {
+  const st = STATE.special;
+  const c = st.cats[ci];
+  if (!c) return;
+  st.shown[c.category] = (st.shown[c.category] || LIST_PAGE) + LIST_PAGE;
+  rerenderTierList("special");
 }
 
 function toggleSpecialCat(ci, on) {
@@ -1611,8 +1703,11 @@ async function cleanSystem() {
 async function toggleMaster(on) { await setConfig("master_switch", on); }
 async function toggleSwitch(key, on) { await setConfig(key, on); }
 
-async function setConfig(key, val) {
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${key} ${val ? "true" : "false"}`, 12000);
+async function setConfig(key, val) { await setConfigValue(key, val ? "true" : "false"); }
+
+/* key 和 val 都只能是代码里写死的固定值，不接收任何用户输入的文本。 */
+async function setConfigValue(key, val) {
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${key} ${val}`, 12000);
   const saved = parseLoose(r.stdout);
   if (r.errno !== 0 || !saved || saved.status !== "ok") {
     toast("保存失败，正在恢复实际状态");
@@ -1623,6 +1718,37 @@ async function setConfig(key, val) {
   if (applied.errno !== 0) toast("设置已保存，但服务应用失败");
   else toast("已保存并应用");
   await refreshOverview(true);
+}
+
+/* ---------- 强力模式 / 聊天媒体自动清理 ---------- */
+/* chat_media_days 只接受这几个值（单位：天），0 表示不自动清理。 */
+const CHAT_MEDIA_DAYS = ["0", "30", "60", "90", "180", "365"];
+
+/* status 里读不到这两个字段（旧版引擎）时按默认值处理：强力模式关闭、不自动清理聊天媒体。 */
+function strongModeOn() { return !!(STATE.config && STATE.config.strong_mode === true); }
+function chatMediaDays() {
+  const v = STATE.config ? String(STATE.config.chat_media_days ?? "0") : "0";
+  return CHAT_MEDIA_DAYS.indexOf(v) >= 0 ? v : "0";
+}
+
+/* 两个页面（首页任务折叠区、“我的”页清理选项）各有一份控件，同步成同一状态。 */
+function renderExtraSettings() {
+  const strongList = document.querySelectorAll("[data-strong-mode]");
+  strongList.forEach((el) => { el.checked = strongModeOn(); });
+  const days = chatMediaDays();
+  document.querySelectorAll("select[data-chat-media-days]").forEach((sel) => { sel.value = days; });
+  document.querySelectorAll("[data-chat-warn]").forEach((el) => {
+   el.hidden = days === "0";
+   el.textContent = days === "0" ? "" : `开启后，超过 ${days} 天的聊天图片和视频会在自动清理时被删除，无法恢复。`;
+  });
+}
+
+async function toggleStrongMode(on) { await setConfigValue("strong_mode", on ? "true" : "false"); }
+
+async function setChatMediaDays(days) {
+  const v = String(days);
+  if (CHAT_MEDIA_DAYS.indexOf(v) < 0) { toast("不支持的选项，已恢复原设置"); renderExtraSettings(); return; }
+  await setConfigValue("chat_media_days", v); // 保存失败或成功后 refreshOverview 都会按实际状态重新渲染
 }
 
 async function applyServices() {
@@ -1749,19 +1875,26 @@ function syncRuleIndex(r) {
 
 async function loadRuleFile() {
   if (!Bridge.ready) { document.getElementById("ruleList").innerHTML = '<div class="empty">未连接 Root</div>'; return; }
-  const path = FILES[STATE.rules.type];
+  /* 每次读取带一个递增序号；返回时序号已变说明用户已切到别的名单，这次的结果直接丢弃，
+   * 否则后返回的旧请求会把黑名单内容写进白名单的编辑区，保存时覆盖错文件。 */
+  const seq = ++STATE.ruleSeq;
+  const type = STATE.rules.type;
+  const path = FILES[type];
   document.getElementById("rulePath").textContent = path;
   const r = await execCmd(`cat "${path}" 2>/dev/null`, 15000);
+  if (seq !== STATE.ruleSeq) return;
   // 读取失败（文件不存在、无权限或超时）时不允许保存：否则会用空内容覆盖原有的名单文件。
   STATE.rules.loadFailed = r.errno !== 0;
   const text = String(r.stdout || "");
-  STATE.rules.raw = text.split(/\r?\n/);
-  STATE.rules.eol = text.includes("\r\n") ? "\r\n" : "\n";
+  if (!STATE.rules.loadFailed) {
+    STATE.rules.raw = text.split(/\r?\n/);
+    STATE.rules.eol = text.includes("\r\n") ? "\r\n" : "\n";
+  }
   syncRuleIndex(STATE.rules);
   document.getElementById("ruleState").textContent = `${STATE.rules.lines.length} 条`;
-  document.getElementById("ruleHint").textContent = STATE.rules.type === "whitelist"
+  document.getElementById("ruleHint").textContent = type === "whitelist"
     ? "白名单里的路径和包名不会被清理。聊天数据库由引擎直接保护，不需要写进白名单。"
-    : STATE.rules.type === "mtlist"
+    : type === "mtlist"
       ? "MT 名单由引擎执行：每条规则展开后逐条通过保护检查再删除。共享存储根目录、.transforms、过宽通配符和用户数据目录（备份、录音、铃声等）会被拦截。可用“名单预览”查看会删除什么。"
       : "黑名单由引擎执行：每条规则展开后逐条通过保护检查再删除。指向系统关键目录、共享存储根目录或白名单路径的规则会被拦截。可用“名单预览”查看会删除什么。";
   renderRuleList();
@@ -1935,17 +2068,35 @@ async function loadListPreview() {
     const bytes = would.reduce((a, x) => a + num(x.size, 0), 0);
     const total = (Array.isArray(d.categories) ? d.categories : []).reduce((a, c) => a + num(c.count, 0), 0);
     if (state) state.textContent = `删除 ${would.length} 项 · 拦截 ${blocked.length} 项`;
-    box.innerHTML = would.concat(blocked).map(listPreviewRowHtml).join("") || '<div class="empty">名单里没有可删除的条目</div>';
+    STATE.listPreview.items = would.concat(blocked);
+    STATE.listPreview.shown = 0;
+    renderListPreview();
     if (hint) hint.textContent = `将删除 ${would.length} 项，约 ${fmt(bytes)}` +
       (blocked.length ? ` · ${blocked.length} 项被保护规则拦截` : "") +
       (total > would.length ? ` · 条目较多，仅列出其中 ${would.length} 项` : "");
   } catch (e) {
     if (state) state.textContent = "预览失败";
     if (hint) hint.textContent = "预览失败：" + String(e && e.message ? e.message : e).slice(0, 100);
+    STATE.listPreview.items = [];
+    STATE.listPreview.shown = 0;
     box.innerHTML = '<div class="empty">暂时无法预览名单</div>';
   } finally {
     btn.disabled = false;
   }
+}
+
+/* 名单预览按批显示：每批最多 LIST_PAGE 条，点“显示更多”继续追加。 */
+function renderListPreview() {
+  const box = document.getElementById("listPreviewList");
+  if (!box) return;
+  const items = STATE.listPreview.items || [];
+  const shown = Math.min(items.length, STATE.listPreview.shown + LIST_PAGE);
+  const html = items.slice(STATE.listPreview.shown, shown).map(listPreviewRowHtml).join("");
+  STATE.listPreview.shown = shown;
+  if (!shown) { box.innerHTML = '<div class="empty">名单里没有可删除的条目</div>'; return; }
+  const oldMore = box.querySelector(".more-row");
+  if (oldMore) oldMore.remove();
+  appendBatch(box, html, items.length - shown, "显示更多", renderListPreview);
 }
 
 /* ---------- 排除应用 ---------- */
