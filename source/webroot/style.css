@@ -139,7 +139,6 @@ body::before {
     radial-gradient(58% 54% at 16% 10%, rgba(var(--accent-rgb), 0.26) 0%, rgba(var(--accent-rgb), 0) 70%),
     radial-gradient(52% 48% at 88% 2%, rgba(124, 100, 236, 0.22) 0%, rgba(124, 100, 236, 0) 70%);
   animation: ambient-drift 18s ease-in-out infinite alternate;
-  will-change: transform;
 }
 :root[data-theme="dark"] body::before { opacity: 0.55; }
 @keyframes ambient-drift {
@@ -159,8 +158,9 @@ a { color: var(--accent-ink); }
   gap: 12px;
   padding: 10px max(16px, calc((100% - 760px) / 2 + 16px));
   background: var(--glass);
-  backdrop-filter: saturate(180%) blur(22px);
-  -webkit-backdrop-filter: saturate(180%) blur(22px);
+  /* 模糊半径小一些：顶栏吸顶时每次滚动都要重新模糊，22px 在低端机上掉帧 */
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1px solid var(--glass-line);
   box-shadow: 0 1px 14px -10px rgba(22, 30, 50, 0.28);
 }
@@ -1417,6 +1417,7 @@ min-height: 52px;
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
+  body::before { animation: none !important; }
 }
 
 /* ---------- WebView hardening for Mine shortcuts and package rows ---------- */
@@ -1466,3 +1467,42 @@ min-height: 52px;
 .apk-pick-row .row-text h4 { font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
 .apk-pick-row .row-text p { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; word-break: break-word; }
 .apk-pick-row > strong { flex: 0 0 auto; margin-left: 4px; white-space: nowrap; }
+
+/* ---------- 流畅度：长列表按需渲染 ---------- */
+/* 屏幕外的行先不排版和绘制；auto 让浏览器记住上次的真实高度，滚动时不易跳动。 */
+.app-row,
+.app-list .row-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
+}
+.app-row.tier-row,
+.app-row.list-row { contain-intrinsic-size: auto 96px; }
+/* “显示更多”按钮行和空提示不参与按需渲染，保证占位准确 */
+.more-row { content-visibility: visible; }
+
+/* ---------- 清理选项：强力模式 / 聊天媒体自动清理 ---------- */
+.row-item.col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.setting-select {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 240px;
+  min-height: 38px;
+  padding: 0 32px 0 12px;
+  border-radius: 12px;
+  font-size: 15px;
+  color: var(--text);
+}
+.warn-text {
+  margin: 6px 0 0;
+  color: var(--red);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.warn-text[hidden] { display: none; }
+.mine-options { padding: 4px 16px; }
+.mine-options .setting-select { max-width: none; }

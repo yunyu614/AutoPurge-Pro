@@ -112,8 +112,11 @@ set_conf_val() {
     # $1=key $2=value $3=file；仅允许白名单键和值，临时文件替换避免半写入。
     local key="$1" value="$2" file="$3" tmp
     case "$key" in
-        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning|deep_cleaning|engine_lists|screen_off_cleaning)
+        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning|deep_cleaning|engine_lists|screen_off_cleaning|strong_mode)
             case "$value" in true|false) ;; *) return 1 ;; esac
+            ;;
+        chat_media_days)
+            case "$value" in 0|30|60|90|180|365) ;; *) return 1 ;; esac
             ;;
         log_purge_size)
             case "$value" in 512K|1M|2M|5M|10M) ;; *) return 1 ;; esac
@@ -625,6 +628,11 @@ EOF_MAINCONF
             set_conf_val "$new_key" "$new_value" "$MAIN_CONF" || echo "$new_key=$new_value" >> "$MAIN_CONF"
         fi
     done
+    # 强力模式默认关闭；聊天媒体默认不自动清理。
+    grep -qE "^[[:space:]]*strong_mode[[:space:]]*=" "$MAIN_CONF" 2>/dev/null ||
+        set_conf_val strong_mode false "$MAIN_CONF" || echo "strong_mode=false" >> "$MAIN_CONF"
+    grep -qE "^[[:space:]]*chat_media_days[[:space:]]*=" "$MAIN_CONF" 2>/dev/null ||
+        set_conf_val chat_media_days 0 "$MAIN_CONF" || echo "chat_media_days=0" >> "$MAIN_CONF"
 
     if [ ! -f "$COUNTER_FILE" ]; then
         init_tmp="$COUNTER_FILE.init.$$"
@@ -681,15 +689,20 @@ EOF_STATS
 engine_tiers() {
     # 一键清理处理到哪一档。$1=auto 表示定时任务：深度清理每天最多自动执行一次，
     # 否则应用就要反复重新下载被清掉的资源。手动清理不受这个限制。
-    local deep today last
+    # 强力模式下取消这个限制，每次自动清理都执行深度清理。
+    # 聊天媒体：用户选了天数时，专项规则按天数一并处理（只删超过那么多天的文件）。
+    local deep today last strong days
     deep=$(get_conf_val deep_cleaning "$MAIN_CONF" "true")
     [ "$deep" = "true" ] || { printf 'basic'; return 0; }
+    strong=$(get_conf_val strong_mode "$MAIN_CONF" "false")
     if [ "${1:-}" = "auto" ]; then
         today=$(date '+%Y-%m-%d')
         last=$(cat "$CONFIG_DIR/Last_deep_run" 2>/dev/null | tr -d ' \r\n')
-        [ "$last" = "$today" ] && { printf 'basic'; return 0; }
+        if [ "$strong" != "true" ] && [ "$last" = "$today" ]; then printf 'basic'; return 0; fi
     fi
-    printf 'basic,deep'
+    days=$(get_conf_val chat_media_days "$MAIN_CONF" "0")
+    case "$days" in ''|*[!0-9]*) days=0 ;; esac
+    if [ "$days" -gt 0 ]; then printf 'basic,deep,special'; else printf 'basic,deep'; fi
 }
 
 json_num() {
@@ -757,18 +770,32 @@ cat_stats_json() {
 
 engine_runclean() {
     # $1=apply 时真正清理，否则只统计可清理的大小；$2=auto 表示来自定时任务。
-    local flag="" tiers rc
+    local flag="" tiers rc days age_flag=""
     [ "$1" = "apply" ] && flag="--apply"
     if [ ! -x "$ENGINE" ]; then
         echo '{"ok":false,"error":"engine_missing"}'
         return 1
     fi
     tiers=$(engine_tiers "${2:-}")
-    "$ENGINE" runclean $flag --tier "$tiers" --deep-rules "$DEEP_RULES" \
+    case "$tiers" in
+        *special*)
+            # 把用户选的天数交给引擎，由引擎应用到专项规则上。
+            days=$(get_conf_val chat_media_days "$MAIN_CONF" "0")
+            case "$days" in ''|*[!0-9]*) days=0 ;; esac
+            [ "$days" -gt 0 ] && age_flag="--special-age $days"
+            ;;
+    esac
+    # 没有给天数时不能执行专项规则：那一档只有用户逐类勾选后才能整类处理。
+    case "$tiers" in *special*) [ -n "$age_flag" ] || tiers="basic,deep" ;; esac
+    "$ENGINE" runclean $flag --tier "$tiers" $age_flag --deep-rules "$DEEP_RULES" \
         --rules "$MODDIR/engine/rules/system_paths.conf" --whitelist "$WHITELIST"
     rc=$?
-    if [ "$1" = "apply" ] && [ $rc -eq 0 ] && [ "$tiers" = "basic,deep" ]; then
+    if [ "$1" = "apply" ] && [ $rc -eq 0 ] && [ "$tiers" != "basic" ]; then
         date '+%Y-%m-%d' > "$CONFIG_DIR/Last_deep_run" 2>/dev/null
+    fi
+    # 白名单读不到时引擎拒绝执行并返回 2：记下原因，不当作清理成功。
+    if [ $rc -eq 2 ]; then
+        log_event "$CLEAR_LOG" "引擎没有执行：白名单无法读取，或规则库无法加载"
     fi
     return $rc
 }
@@ -912,6 +939,17 @@ acquire_clean_lock() {
     fi
 
     owner=$(cat "$CLEAN_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
+    # 空锁目录：刚创建的那一个还在初始化，不能动；超过 5 分钟仍没有 pid 的，
+    # 是进程在创建锁和写入 pid 之间被杀留下的，回收它，否则清理会一直报“已在运行”。
+    if [ -z "$owner" ] && [ $(( $(date +%s) - $(stat -c %Y "$CLEAN_LOCK" 2>/dev/null || echo 0) )) -gt 300 ]; then
+        # rmdir 只会删掉空目录；里面已经有文件时什么也不做。
+        if rmdir "$CLEAN_LOCK" 2>/dev/null && mkdir "$CLEAN_LOCK" 2>/dev/null; then
+            write_clean_lock_owner && return 0
+            rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" "$CLEAN_LOCK/owner.tmp.$$" 2>/dev/null
+            rmdir "$CLEAN_LOCK" 2>/dev/null
+            return 1
+        fi
+    fi
     # 空锁目录可能正处于初始化窗口；必须保守拒绝回收。
     case "$owner" in ''|*[!0-9]*) return 1 ;; esac
     if reclaim_stale_task_lock "$CLEAN_LOCK" "clean"; then
@@ -937,6 +975,51 @@ release_clean_lock() {
     [ -n "$owner_start" ] && [ "$owner_start" = "$current_start" ] || return 0
     rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" 2>/dev/null
     rmdir "$CLEAN_LOCK" 2>/dev/null
+}
+
+strong_stop_apps() {
+    # 强力模式：只在熄屏时，先停止不在受保护名单里的第三方应用。
+    # 应用停止后引擎才会处理它的代码缓存和插件；停止后又自己重启的应用仍然会被跳过。
+    local wake line pkg uid label protected_file stopped=0
+    [ "$(get_conf_val strong_mode "$MAIN_CONF" "false")" = "true" ] || return 0
+    wake=$(cat /sys/power/wakefulness 2>/dev/null | tr -d ' \r\n')
+    # 读不到熄屏状态时按亮屏处理，不停止任何应用。
+    [ "$wake" = "Asleep" ] || return 0
+    protected_file="$CONFIG_DIR/受保护应用.conf"
+    {
+        # 默认不停止：即时通讯、支付、音乐、下载、地图导航、邮件、输入法和桌面。
+        printf '%s\n' com.tencent.mm com.tencent.mobileqq com.whatsapp org.telegram.messenger \
+            com.eg.android.AlipayGphone com.tencent.mobileqqi \
+            com.netease.cloudmusic com.tencent.qqmusic com.kugou.android com.spotify.music \
+            com.autonavi.minimap com.google.android.apps.maps \
+            com.android.vending com.google.android.gms \
+            com.google.android.inputmethod.latin com.sohu.inputmethod.sogou com.iflytek.inputmethod \
+            com.miui.home com.android.launcher3 com.google.android.apps.nexuslauncher \
+            com.android.settings com.android.systemui
+        [ -f "$protected_file" ] && grep -vE '^[[:space:]]*(#|$)' "$protected_file" 2>/dev/null
+    } | tr -d ' \r' | sort -u > "$CONFIG_DIR/.protected_apps.$$" 2>/dev/null
+    # 正在运行的应用：按用户名（u0_a123 这样的写法）列出。
+    ps -A -o USER 2>/dev/null | tr -d ' \r' | sort -u > "$CONFIG_DIR/.running_users.$$" 2>/dev/null
+    cmd package list packages -3 --uid 2>/dev/null > "$CONFIG_DIR/.third_party.$$"
+    while read -r line; do
+        line=${line#package:}
+        pkg=${line%% *}
+        uid=${line##*uid:}
+        case "$pkg" in ''|*[!a-zA-Z0-9._]*) continue ;; esac
+        case "$uid" in ''|*[!0-9]*) continue ;; esac
+        [ "$uid" -ge 10000 ] && [ "$uid" -le 19999 ] || continue
+        label="u0_a$((uid - 10000))"
+        grep -qx "$label" "$CONFIG_DIR/.running_users.$$" 2>/dev/null || continue
+        grep -qxF "$pkg" "$CONFIG_DIR/.protected_apps.$$" 2>/dev/null && continue
+        am force-stop "$pkg" </dev/null >/dev/null 2>&1 && stopped=$((stopped + 1))
+        [ "$stopped" -lt 40 ] || break
+    done < "$CONFIG_DIR/.third_party.$$"
+    rm -f "$CONFIG_DIR/.protected_apps.$$" "$CONFIG_DIR/.running_users.$$" "$CONFIG_DIR/.third_party.$$"
+    if [ "$stopped" -gt 0 ]; then
+        log_event "$CLEAR_LOG" "强力模式：停止了 $stopped 个应用"
+        sleep 2
+    fi
+    return 0
 }
 
 do_cleanup() {
@@ -1001,6 +1084,7 @@ do_cleanup() {
         fi
         # 应用缓存、系统垃圾和深度规则库由引擎一并处理
         if [ "$mode" = "auto" ]; then
+            strong_stop_apps
             result=$(engine_runclean apply auto) && engine_accumulate "$result" "引擎清理"
         else
             result=$(engine_runclean apply) && engine_accumulate "$result" "引擎清理"
@@ -1339,7 +1423,7 @@ crond_running() {
 
 get_status_json() {
     init_env
-    local master timed mt logc logsize modres fileorg blacklistc apk deepc englists
+    local master timed mt logc logsize modres fileorg blacklistc apk deepc englists strong chatdays
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
     mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
@@ -1353,6 +1437,9 @@ get_status_json() {
     lowpct=$(get_conf_val "low_storage_percent" "$MAIN_CONF" "10")
     case "$lowpct" in 0|5|10|15|20|30|40|50) ;; *) lowpct=10 ;; esac
     englists=$(get_conf_val "engine_lists" "$MAIN_CONF" "true")
+    strong=$(get_conf_val "strong_mode" "$MAIN_CONF" "false")
+    chatdays=$(get_conf_val "chat_media_days" "$MAIN_CONF" "0")
+    case "$chatdays" in 0|30|60|90|180|365) ;; *) chatdays=0 ;; esac
 
     # 布尔值规范化，保证 JSON 合法
     norm_bool() { case "$1" in true) echo true ;; false) echo false ;; *) echo "$2" ;; esac }
@@ -1367,6 +1454,7 @@ get_status_json() {
     deepc=$(norm_bool "$deepc" true)
     screenoff=$(norm_bool "$screenoff" true)
     englists=$(norm_bool "$englists" true)
+    strong=$(norm_bool "$strong" false)
     case "$logsize" in 512K|1M|2M|5M|10M) ;; *) logsize=2M ;; esac
 
     local t1 m1 w1 t2 m2 w2
@@ -1473,6 +1561,8 @@ get_status_json() {
     "apk_cleaning": $apk,
     "deep_cleaning": $deepc,
     "engine_lists": $englists,
+    "strong_mode": $strong,
+    "chat_media_days": "$chatdays",
     "screen_off_cleaning": $screenoff,
     "low_storage_percent": "$lowpct"
   },

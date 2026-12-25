@@ -175,7 +175,7 @@ static void detect_vendor(char *vendor, size_t cap) {
     const char *b;
     read_prop("ro.product.brand", brand, sizeof(brand));
     read_prop("ro.product.manufacturer", manuf, sizeof(manuf));
-    b = brand[0] != 'u' ? brand : manuf;
+    b = strcmp(brand, "unknown") ? brand : manuf;
     if (strcasestr(b, "xiaomi") || strcasestr(b, "redmi") || strcasestr(b, "poco")) snprintf(vendor, cap, "xiaomi");
     else if (strcasestr(b, "huawei") || strcasestr(b, "honor")) snprintf(vendor, cap, "huawei");
     else if (strcasestr(b, "oppo") || strcasestr(b, "realme") || strcasestr(b, "oneplus")) snprintf(vendor, cap, "oppo");
@@ -206,10 +206,12 @@ static int open_dir_nofollow_path(const char *path);
 static int size_path(const char *path, time_t cutoff, long budget, SizeInfo *info);
 
 static void size_dir_fd(int dirfd, int depth, time_t cutoff, long budget, SizeInfo *info) {
-    int scanfd = dup(dirfd);
+    int scanfd;
     DIR *d;
     struct dirent *e;
+    /* 深度判断放在 dup 之前：先 dup 再返回会为第 33 层的每个目录泄漏一个文件描述符。 */
     if (depth > 32) { info->truncated = 1; return; }
+    scanfd = dup(dirfd);
     if (scanfd < 0) { info->errors++; return; }
     d = fdopendir(scanfd);
     if (!d) { close(scanfd); info->errors++; return; }
@@ -828,7 +830,12 @@ static void sys_match_add(const char *path, uint64_t size, int rule) {
 
 static int g_expanding_rule = -1;
 
-/* 展开一级通配：把星号前的父目录列出来逐个拼接。每条命中的具体路径都记入 g_sysmatches。 */
+static int pattern_match_path(const char *pattern, const char *path);
+
+/* 展开一级通配：列出 "*" 所在那一段的父目录，用 name_matchi 比较这一段，
+ * 再接上这一段后面的部分。每条命中的具体路径都记入 g_sysmatches。
+ * 之前这里把条目名直接拼上 "*" 后面的文字，"/data/log/*_log" 会变成查找
+ * "/data/log/<条目>_log"，永远不存在；以点开头的条目还被跳过。 */
 static void expand_and_scan(const char *pattern, uint64_t *total, int *hits) {
     const char *star = strchr(pattern, '*');
     if (!star) {
@@ -843,35 +850,57 @@ static void expand_and_scan(const char *pattern, uint64_t *total, int *hits) {
         }
         return;
     }
-    /* 取 '*' 前最后一个 '/' 作为父目录 */
+    /* "*" 所在的段：段首是它前面最近的 "/"，段尾是它后面最近的 "/" 或字符串末尾。 */
     char parent[PATH_LEN];
     size_t plen = (size_t)(star - pattern);
     while (plen > 0 && pattern[plen - 1] != '/') plen--;
     if (plen == 0) return;
     snprintf(parent, sizeof(parent), "%.*s", (int)(plen - 1), pattern);
-    const char *suffix = star + 1;   /* '*' 后面的部分 */
-    DIR *d = opendir(parent);
-    if (!d) return;
-    struct dirent *e;
-    char full[PATH_LEN * 2];
-    while ((e = readdir(d)) != NULL) {
-        if (e->d_name[0] == '.') continue;
-        snprintf(full, sizeof(full), "%s/%s%s", parent, e->d_name, suffix);
-        if (!is_dir(full) || is_symlink(full)) continue;
-        {
-            int errors = 0, partial = 0;
-            uint64_t sz = cache_size_one(full, &errors, &partial);
-            if (errors || partial) g_err_count++;
-            if (sz > 0) {
-                sys_match_add(full, sz, g_expanding_rule);
-                *total += sz; (*hits)++;
+    {
+        const char *seg_start = pattern + plen;              /* 含 "*" 的那一段的开头 */
+        const char *seg_end = strchr(star, '/');
+        size_t pre_len = (size_t)(star - seg_start);         /* "*" 前面的文字 */
+        const char *suf = star + 1;
+        size_t suf_len = seg_end ? (size_t)(seg_end - suf) : strlen(suf);
+        const char *rest = seg_end ? seg_end : "";           /* 这一段之后的 "/..." */
+        char prefix[DEEP_NAME_MAX], suffix[DEEP_NAME_MAX];
+        char full[PATH_LEN * 2];
+        DIR *d;
+        struct dirent *e;
+
+        if (pre_len >= sizeof(prefix) || suf_len >= sizeof(suffix)) return;
+        if (strchr(rest, '*')) return;    /* 一条规则只支持一级通配 */
+        memcpy(prefix, seg_start, pre_len); prefix[pre_len] = '\0';
+        memcpy(suffix, suf, suf_len); suffix[suf_len] = '\0';
+
+        d = opendir(parent);
+        if (!d) return;
+        while ((e = readdir(d)) != NULL) {
+            size_t nl;
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            nl = strlen(e->d_name);
+            /* 条目名要容得下 "*" 两侧的文字，并且整段与 "*<前缀>*<后缀>" 匹配。 */
+            if (nl < pre_len + suf_len) continue;
+            if (prefix[0] && strncasecmp(e->d_name, prefix, pre_len)) continue;
+            if (suffix[0] && strcasecmp(e->d_name + nl - suf_len, suffix)) continue;
+            snprintf(full, sizeof(full), "%s/%s%s", parent, e->d_name, rest);
+            if (!pattern_match_path(pattern, full)) continue;
+            if (!is_dir(full) || is_symlink(full)) continue;
+            {
+                int errors = 0, partial = 0;
+                uint64_t sz = cache_size_one(full, &errors, &partial);
+                if (errors || partial) g_err_count++;
+                if (sz > 0) {
+                    sys_match_add(full, sz, g_expanding_rule);
+                    *total += sz; (*hits)++;
+                }
             }
         }
+        closedir(d);
     }
-    closedir(d);
 }
 static int path_is_allowed(const char *path);
-static void load_whitelist(const char *file);
+static int load_whitelist(const char *file);
 
 /* 规则路径是否匹配一个具体路径：段与段比较，* 匹配一级目录名中的任意字符。 */
 static int pattern_match_path(const char *pattern, const char *path) {
@@ -1108,12 +1137,18 @@ static int g_wl_path_count = 0;
 static char g_wl_pkgs[MAX_WL][PKG_LEN];
 static int g_wl_pkg_count = 0;
 
-static void load_whitelist(const char *file) {
+/* 返回 0 表示已读取；-1 表示文件给了却读不了，或条目超过上限。
+ * 调用方在执行删除时必须把它当作失败：读不到白名单不能按“白名单为空”继续。 */
+static int load_whitelist(const char *file) {
     g_wl_path_count = 0;
     g_wl_pkg_count = 0;
-    if (!file) return;
+    int overflow = 0;
+    if (!file) return 0;
     FILE *f = fopen(file, "r");
-    if (!f) return;
+    if (!f) {
+        fprintf(stderr, "ERR open whitelist: %s: %s\n", file, strerror(errno));
+        return -1;
+    }
     char line[PATH_LEN];
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
@@ -1122,18 +1157,23 @@ static void load_whitelist(const char *file) {
         if (nl) *nl = '\0';
         if (!*p || *p == '#') continue;
         if (*p == '/') {
-            if (g_wl_path_count < MAX_WL) {
-                snprintf(g_wl_paths[g_wl_path_count], PATH_LEN, "%.400s", p);
-                g_wl_path_count++;
-            }
+            if (strlen(p) >= PATH_LEN) { overflow = 1; continue; }
+            if (g_wl_path_count >= MAX_WL) { overflow = 1; continue; }
+            snprintf(g_wl_paths[g_wl_path_count], PATH_LEN, "%s", p);
+            g_wl_path_count++;
         } else {
-            if (g_wl_pkg_count < MAX_WL) {
-                snprintf(g_wl_pkgs[g_wl_pkg_count], PKG_LEN, "%.150s", p);
-                g_wl_pkg_count++;
-            }
+            if (strlen(p) >= PKG_LEN) { overflow = 1; continue; }
+            if (g_wl_pkg_count >= MAX_WL) { overflow = 1; continue; }
+            snprintf(g_wl_pkgs[g_wl_pkg_count], PKG_LEN, "%s", p);
+            g_wl_pkg_count++;
         }
     }
     fclose(f);
+    if (overflow) {
+        fprintf(stderr, "ERR whitelist has more than %d entries or an overlong entry\n", MAX_WL);
+        return -1;
+    }
+    return 0;
 }
 
 /* /data/data/<包名> 与 /data/user/0/<包名> 是同一个目录。比较前统一成 /data/user/0，
@@ -1324,11 +1364,13 @@ static int path_is_allowed(const char *path) {
  * 仅清空已打开目录，不跟随任何符号链接。
  * cutoff 非 0 时保留修改时间不早于 cutoff 的文件；因此没能清空的子目录不算失败。 */
 static uint64_t clear_dir_fd(int dirfd, int *removed, int *failed, int *kept, time_t cutoff, int depth) {
-    int scanfd = dup(dirfd);
+    int scanfd;
     DIR *d;
     uint64_t freed = 0;
     struct dirent *e;
     if (depth > 40) { (*failed)++; return 0; }
+    scanfd = dup(dirfd);
+    scanfd = dup(dirfd);
     if (scanfd < 0) { (*failed)++; return 0; }
     d = fdopendir(scanfd);
     if (!d) { close(scanfd); (*failed)++; return 0; }
@@ -1568,6 +1610,8 @@ static const CategoryLabel g_cat_labels[] = {
     {"chat_image", "聊天图片"}, {"chat_video", "聊天视频"}, {"chat_file", "聊天文件"},
     {"blacklist", "黑名单规则"}, {"mtlist", "MT 名单规则"}, {"leftover", "卸载残留"},
     {"manual_file", "手动选择的文件"}, {"list", "名单规则"}, {"trash", "系统回收站"},
+    {"bitmap", "应用图片缓存"}, {"image_cache", "图片缓存"}, {"misc_cache", "应用自建缓存"},
+    {"old_apk", "下载目录的旧安装包"}, {"tmp", "临时文件"},
 };
 
 static const char *category_label(const char *name) {
@@ -1951,10 +1995,12 @@ static void deep_emit(const char *path, const char *pkg, int uid, int rule, unsi
     if (g_item_count + 1 >= g_item_cap) {
         int newcap = g_item_cap ? g_item_cap * 2 : 4096;
         DeepItem *grown = realloc(g_items, (size_t)newcap * sizeof(DeepItem));
-        int *idx = malloc((size_t)newcap * sizeof(int));
         int j;
-        if (!grown || !idx) { free(idx); return; }
+        /* realloc 失败时旧内存仍然有效，不能把空指针写回去；成功后旧指针已失效，必须先更新。 */
+        if (!grown) { g_deep_truncated = 1; return; }
         g_items = grown;
+        idx = malloc((size_t)newcap * sizeof(int));
+        if (!idx) { g_deep_truncated = 1; return; }
         free(g_item_index);
         g_item_index = idx;
         g_item_cap = newcap;
@@ -2067,21 +2113,31 @@ static int cmp_item_size(const void *a, const void *b) {
 
 /* 展开结果的后处理：去掉被更大候选包含的重复项，过保护检查、白名单和运行状态，再统计大小。 */
 static void deep_finalize(int include_running, int compute_sizes) {
-    int i, j;
+    int i;
     time_t now = time(NULL);
     qsort(g_items, g_item_count, sizeof(DeepItem), cmp_item_path);
     for (i = 0; i < g_item_count; i++) {
         DeepItem *it = &g_items[i];
-        size_t pl = strlen(it->path);
+        char buf[PATH_LEN * 2];
+        size_t al;
         if (it->blocked) continue;
-        for (j = i - 1; j >= 0 && j > i - 64; j--) {
-            size_t al = strlen(g_items[j].path);
-            if (g_items[j].blocked || al >= pl) continue;
-            if (!strncmp(it->path, g_items[j].path, al) && it->path[al] == '/') {
+        /* 沿路径逐级截短，在哈希索引里查有没有已经是候选的上级目录。
+         * 之前只回看排序后的 64 条，兄弟条目一多就漏判，大小被重复统计。 */
+        snprintf(buf, sizeof(buf), "%s", it->path);
+        al = strlen(buf);
+        while (al > 1) {
+            while (al > 0 && buf[al] != '/') al--;
+            if (al == 0) break;
+            buf[al] = '\0';
+            {
+                int pi = deep_find(buf);
+                if (pi >= 0 && !g_items[pi].blocked) {
                 it->blocked = 1;
                 it->reason = "covered";
                 break;
+                }
             }
+            al--;
         }
     }
     g_deep_started = time(NULL);
@@ -2119,10 +2175,10 @@ static void deep_finalize(int include_running, int compute_sizes) {
                 else it->bytes = (uint64_t)st.st_size;
             }
         }
-        /* 大小统计完以后再判断白名单和运行状态：被挡住的条目也带着大小展示，方便用户判断。 */
+        /* 大小统计完以后再判断白名单和运行状态：被挡住的条目也带着大小展示，方便用户判断。
+         * 白名单对所有档位生效，包括专项：用户明确写了要保留的内容，不能因为档位而删除。 */
         it->running = (it->uid >= 0) && uid_is_running(it->uid);
-        if (!(r->tier & TIER_SPECIAL) &&
-            (whitelist_path_match(it->path) || (*pkg && whitelist_pkg_match(pkg)))) {
+        if (whitelist_path_match(it->path) || (*pkg && whitelist_pkg_match(pkg))) {
             it->blocked = 1; it->reason = "whitelisted";
         } else if (it->running && !(r->tier & (TIER_BASIC | TIER_SPECIAL)) && !r->running_ok && !include_running) {
             it->blocked = 1; it->reason = "app_running";
@@ -2292,26 +2348,30 @@ static int clean_one(const char *line, int apply, uint64_t known_size, CleanResu
     else if (strpbrk(line, "\"'`|;&$<>")) reject = "illegal_char";
 
     if (!reject) {
-        if (path_is_allowed(line)) {
+        /* 共享存储上的路径先按规则库匹配。之前先按“用户勾选的文件”处理，
+         * 规则库里共享存储上的条目（如系统回收站）会被当成单个文件而拒绝。
+         * 用户名单本身按原来的方式处理，不改变名单条目的含义。 */
+-        if (!path_is_allowed(line) || is_manual_shared_file_path(line))
++        if (!path_is_allowed(line) || (!(g_clean_tiers & TIER_LIST) && is_manual_shared_file_path(line)))
+            ri = deep_match_path(line, g_clean_tiers, &scope, pkg, sizeof(pkg), &uid);
+        if (ri >= 0) {
+            rule = &g_deep_rules[ri];
+            res->category = rule->category;
+            res->desc = rule->desc;
+            cutoff = rule->min_age_days ? time(NULL) - (time_t)rule->min_age_days * 86400 : 0;
+        } else if (!path_is_allowed(line)) {
+            reject = "outside_allowed_roots";
+        } else {
             /* 原有类别：精确缓存路径、用户勾选的共享文件与卸载残留、规则表里的系统日志位置。 */
             if (cache_path_package(line, cpkg, sizeof(cpkg))) res->category = "app_cache";
             else if (is_manual_shared_file_path(line)) res->category = "manual_file";
             else if (is_manual_corpse_path(line)) res->category = "leftover";
             else res->category = "system_junk";
-        } else {
-            ri = deep_match_path(line, g_clean_tiers, &scope, pkg, sizeof(pkg), &uid);
-            if (ri < 0) reject = "outside_allowed_roots";
-            else {
-                rule = &g_deep_rules[ri];
-                res->category = rule->category;
-                res->desc = rule->desc;
-                cutoff = rule->min_age_days ? time(NULL) - (time_t)rule->min_age_days * 86400 : 0;
-            }
         }
     }
     if (!reject && path_has_symlink(line)) reject = "symlink_component";
     if (!reject && lstat(line, &st) != 0) reject = "not_found";
-    if (!reject && is_manual_shared_file_path(line) && !S_ISREG(st.st_mode)) reject = "manual_file_only";
+    if (!reject && !rule && is_manual_shared_file_path(line) && !S_ISREG(st.st_mode)) reject = "manual_file_only";
     if (!reject && !S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) reject = "not_regular";
     if (!reject && cache_path_package(line, cpkg, sizeof(cpkg))) {
         App *a = find_app(cpkg);
@@ -2324,8 +2384,7 @@ static int clean_one(const char *line, int apply, uint64_t known_size, CleanResu
         n = split_path_scope(copy, &scope, pkg, sizeof(pkg), segs, &rootsegs);
         g = (n < 0) ? "protected_path" : deep_guard(line, scope, pkg, segs, n, rootsegs, rule->tier != TIER_LIST);
         if (g) reject = g;
-        else if (!(rule->tier & TIER_SPECIAL) &&
-                 (whitelist_path_match(line) || (*pkg && whitelist_pkg_match(pkg)))) reject = "whitelisted";
+        else if (whitelist_path_match(line) || (*pkg && whitelist_pkg_match(pkg))) reject = "whitelisted";
         else if (!(rule->tier & (TIER_BASIC | TIER_SPECIAL | TIER_LIST)) && !rule->running_ok &&
                  !g_clean_include_running && uid >= 0 && uid_is_running(uid)) reject = "app_running";
     }
@@ -2494,7 +2553,11 @@ static int cmd_lists(int apply, const char * const files[], const char * const c
     int i, emitted = 0, blocked = 0, rejected = 0, failed = 0, removed = 0;
     uint64_t total = 0, freed_total = 0;
     if (load_packages() < 0) return 2;
-    load_whitelist(whitelist_file);
+    /* 名单是用户自己写的路径，保护全靠白名单和名单检查：白名单读不了就不执行。 */
+    if (load_whitelist(whitelist_file) != 0) {
+        if (apply) { printf("{\"ok\":false,\"error\":\"whitelist_unreadable\"}\n"); return 2; }
+        fprintf(stderr, "WARN whitelist unreadable; preview only\n");
+    }
     g_clean_tiers = TIER_LIST;
     g_clean_skip_running = 0;
     if (lists_load(files, categories, nlists) < 0) return 2;
@@ -2557,18 +2620,28 @@ static int cmd_lists(int apply, const char * const files[], const char * const c
 
 /* ---------- 一键清理：扫描、复核、删除在同一步完成，按类别汇总 ---------- */
 static int cmd_runclean(int apply, int tiers, const char *deep_rules_file, const char *rules_file,
-                        const char *whitelist_file, int skip_running) {
+                        const char *whitelist_file, int skip_running, int special_age) {
     CacheEntry *entries = NULL;
     char vendor[32];
     time_t started = time(NULL);
-    int i, count;
+    int i, count, rc;
 
     lower_priority(1);
     if (load_packages() < 0) return 2;
-    load_whitelist(whitelist_file);
+    rc = load_whitelist(whitelist_file);
+    if (rc != 0) {
+        printf("{\"ok\":false,\"error\":\"whitelist_unreadable\"}\n");
+        return 2;
+    }
     if (deep_rules_load(deep_rules_file) < 0) return 2;
     g_clean_tiers = (tiers | TIER_BASIC) & ~TIER_LIST;
     g_clean_skip_running = skip_running;
+    /* 一键清理与自动清理可以把专项规则（聊天媒体）按天数纳入：把专项规则的天数
+     * 统一换成调用方给的值。只处理超过这么多天的文件，最近的不动。 */
+    if ((tiers & TIER_SPECIAL) && special_age > 0) {
+        for (i = 0; i < g_deep_rule_count; i++)
+            if (g_deep_rules[i].tier & TIER_SPECIAL) g_deep_rules[i].min_age_days = special_age;
+    }
     detect_vendor(vendor, sizeof(vendor));
     if (load_rules(rules_file, vendor) < 0) { fprintf(stderr, "ERR load system rules\n"); return 2; }
     g_cat_count = 0;
@@ -3346,7 +3419,7 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--skip-running")) skip_running = 1;
             else if (!strcmp(argv[i], "--whitelist") && i + 1 < argc) wl = argv[++i];
         }
-        load_whitelist(wl);
+        if (load_whitelist(wl) != 0) return 2;
         lower_priority(0);
         return cmd_cache(min, skip_running, limit, offset);
     }
@@ -3398,7 +3471,11 @@ int main(int argc, char **argv) {
             g_clean_tiers = tier_from_names(tiers);
             if (!g_clean_tiers) { fprintf(stderr, "ERR unknown tier: %s\n", tiers); return 1; }
         }
-        load_whitelist(wl);
+        /* 执行删除时白名单读不了就停止：读不到不能按“白名单为空”继续。 */
+        if (load_whitelist(wl) != 0 && apply) {
+            printf("{\"ok\":false,\"error\":\"whitelist_unreadable\"}\n");
+            return 2;
+        }
         detect_vendor(vendor, sizeof(vendor));
         load_rules(rf, vendor);            /* 系统日志位置以规则表为准 */
         if (dr && deep_rules_load(dr) < 0) return 2;
@@ -3454,6 +3531,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(c, "runclean")) {
         int apply = 0, skip_running = 0;
+        int special_age = 0;
         const char *wl = NULL, *dr = DEEP_RULES_DEFAULT, *rf = DEFAULT_RULES, *t = NULL;
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--apply")) apply = 1;
@@ -3462,13 +3540,18 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--deep-rules") && i + 1 < argc) dr = argv[++i];
             else if (!strcmp(argv[i], "--tier") && i + 1 < argc) t = argv[++i];
             else if (!strcmp(argv[i], "--skip-running")) skip_running = 1;
+            else if (!strcmp(argv[i], "--special-age") && i + 1 < argc) special_age = atoi(argv[++i]);
         }
         int tiers = TIER_BASIC;
         if (t) {
             tiers = tier_from_names(t);
             if (!tiers) { fprintf(stderr, "ERR unknown tier: %s\n", t); return 1; }
         }
-        return cmd_runclean(apply, tiers, dr, rf, wl, skip_running);
+        if (special_age < 0 || special_age > 3650) {
+            fprintf(stderr, "ERR special-age out of range: %d\n", special_age);
+            return 1;
+        }
+        return cmd_runclean(apply, tiers, dr, rf, wl, skip_running, special_age);
     }
     usage();
     return 1;
