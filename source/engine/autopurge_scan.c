@@ -834,8 +834,8 @@ static int pattern_match_path(const char *pattern, const char *path);
 
 /* 展开一级通配：列出 "*" 所在那一段的父目录，用 name_matchi 比较这一段，
  * 再接上这一段后面的部分。每条命中的具体路径都记入 g_sysmatches。
- * 之前这里把条目名直接拼上 "*" 后面的文字，"/data/log/*_log" 会变成查找
- * "/data/log/<条目>_log"，永远不存在；以点开头的条目还被跳过。 */
+ * 之前这里把条目名直接拼上星号后面的文字，带 _log 后缀的目录会被拼成不存在的
+ * 路径；以点开头的条目还被跳过。 */
 static void expand_and_scan(const char *pattern, uint64_t *total, int *hits) {
     const char *star = strchr(pattern, '*');
     if (!star) {
@@ -1999,7 +1999,7 @@ static void deep_emit(const char *path, const char *pkg, int uid, int rule, unsi
         /* realloc 失败时旧内存仍然有效，不能把空指针写回去；成功后旧指针已失效，必须先更新。 */
         if (!grown) { g_deep_truncated = 1; return; }
         g_items = grown;
-        idx = malloc((size_t)newcap * sizeof(int));
+        int *idx = malloc((size_t)newcap * sizeof(int));
         if (!idx) { g_deep_truncated = 1; return; }
         free(g_item_index);
         g_item_index = idx;
@@ -2351,8 +2351,7 @@ static int clean_one(const char *line, int apply, uint64_t known_size, CleanResu
         /* 共享存储上的路径先按规则库匹配。之前先按“用户勾选的文件”处理，
          * 规则库里共享存储上的条目（如系统回收站）会被当成单个文件而拒绝。
          * 用户名单本身按原来的方式处理，不改变名单条目的含义。 */
--        if (!path_is_allowed(line) || is_manual_shared_file_path(line))
-+        if (!path_is_allowed(line) || (!(g_clean_tiers & TIER_LIST) && is_manual_shared_file_path(line)))
+        if (!path_is_allowed(line) || (!(g_clean_tiers & TIER_LIST) && is_manual_shared_file_path(line)))
             ri = deep_match_path(line, g_clean_tiers, &scope, pkg, sizeof(pkg), &uid);
         if (ri >= 0) {
             rule = &g_deep_rules[ri];
