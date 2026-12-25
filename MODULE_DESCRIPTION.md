@@ -106,3 +106,7 @@ AutoPurge Pro 需要 Root 权限，会直接删除设备上的文件。**删除�
 [GitHub](https://github.com/yunyu614/AutoPurge-Pro) · [Releases](https://github.com/yunyu614/AutoPurge-Pro/releases) · [反馈与建议](https://github.com/yunyu614/AutoPurge-Pro/issues)
 
 </div>
+
+---
+
+> 本页为模块商店/管理器展示用的精简说明；功能细节以仓库 [README.md](README.md) 为准，两处不一致时以 README 为准。
