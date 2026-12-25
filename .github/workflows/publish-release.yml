@@ -101,10 +101,32 @@ jobs:
           echo "zip=$package" >> "$GITHUB_OUTPUT"
           echo "Validated $module_id $version ($version_code)"
 
+      - name: Extract release notes for this version only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python3 - "$GITHUB_REF_NAME" CHANGELOG.md dist/release-notes.md <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          tag, src, dst = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+          text = src.read_text(encoding="utf-8")
+          m = re.search(rf"^## {re.escape(tag)}\s*$", text, re.MULTILINE)
+          if not m:
+              raise SystemExit(f"Section '## {tag}' not found in {src}")
+          start = m.start()
+          nxt = re.search(r"^## ", text[m.end():], re.MULTILINE)
+          body = text[start:m.end() + nxt.start()].strip() if nxt else text[start:].strip()
+          body += "\n\n---\n完整历史见 [CHANGELOG.md](https://github.com/yunyu614/AutoPurge-Pro/blob/main/CHANGELOG.md)\n"
+          dst.write_text(body, encoding="utf-8")
+          print(f"Extracted {len(body)} chars for {tag}")
+          PY
+
       - name: Publish validated immutable KernelSU module release
         uses: KernelSU-Modules/tools/actions/module-release@e72995777c079c0bb32c49cd6fccd2773ebb0987
         with:
           zip: ${{ steps.package.outputs.zip }}
           manifest: module.yaml
-          release-notes-file: CHANGELOG.md
+          release-notes-file: dist/release-notes.md
           require-immutable: true
