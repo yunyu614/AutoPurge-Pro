@@ -276,7 +276,7 @@ check "cache kept when whitelist is unreadable" exists "$PKG_DIR/cache/blocked.b
 
 echo "== 9. chat media is cleaned by age in runclean"
 printf 'com.tencent.mm 10124 0 /data/user/0/com.tencent.mm default 3003\n' >> "$LIST"
-mk "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/old.jpg" oldpic; old "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/old.jpg"
+mk "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/old.jpg" oldpic; touch -d '60 days ago' "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/old.jpg"
 mk "$PKG_DIR/../com.tencent.mm/MicroMsg/abc/image2/new.jpg" newpic
 "$BIN" runclean --apply --tier basic,deep,special --special-age 30 --deep-rules "$RULES" --packages "$LIST" \
     --whitelist "$WL" --rules "$SYSRULES" > "$WORK/run3.json"
@@ -284,7 +284,7 @@ check "chat image older than 30 days removed" gone "/data/user/0/com.tencent.mm/
 check "recent chat image kept" exists "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/new.jpg"
 printf '%s\n' "/data/user/0/com.tencent.mm/MicroMsg" > "$WL"
 mk "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg" oldpic2
-old "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg"
+old "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg"; touch -d '60 days ago' "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg"
 "$BIN" runclean --apply --tier basic,deep,special --special-age 30 --deep-rules "$RULES" --packages "$LIST" \
     --whitelist "$WL" --rules "$SYSRULES" > "$WORK/run4.json"
 check "whitelisted chat image kept even for special rules" exists "/data/user/0/com.tencent.mm/MicroMsg/abc/image2/old2.jpg"
