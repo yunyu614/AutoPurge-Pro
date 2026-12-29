@@ -61,7 +61,7 @@ valid_weekday() {
   local value="$1"
   [ -n "$value" ] || value="*"
   [ "$value" = "*" ] && return 0
-  case "$value" in *[!0-9,-]*|,*|*,|*-| -*|*--*|*,,*) return 1 ;; esac
+  case "$value" in *[!0-9,-]*|,*|*,|*-|-*|*--*|*,,*) return 1 ;; esac
   printf '%s\n' "$value" | awk -F, '
     {
       for (i = 1; i <= NF; i++) {
@@ -143,7 +143,9 @@ stop_crond() {
       sleep 1
       n=$((n + 1))
     done
-    kill -9 "$pid" 2>/dev/null
+    if pid_is_ours "$pid"; then
+      kill -9 "$pid" 2>/dev/null
+    fi
   fi
   rm -f "$PID_FILE" "$START_FILE" "$START_FILE.tmp"
 
@@ -277,9 +279,14 @@ if [ "$MODE" = "interval" ]; then
   stop_crond
   stop_interval
   mkdir -p "$MODDIR" || { echo "错误：无法写入模块目录"; exit 1; }
-  AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" \
-    /system/bin/sh "$INTERVAL_DAEMON" run </dev/null >/dev/null 2>&1 &
-  sleep 1
+  (trap '' HUP; AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" \
+    exec /system/bin/sh "$INTERVAL_DAEMON" run </dev/null >/dev/null 2>&1) &
+  waited=0
+  while [ "$waited" -lt 5 ]; do
+    interval_running && break
+    sleep 1
+    waited=$((waited + 1))
+  done
   if interval_running; then
     echo "定时任务已启动并确认运行：每 $INTERVAL_N $(unit_cn "$INTERVAL_UNIT")（间隔模式）"
     exit 0
@@ -292,12 +299,13 @@ fi
 
 stop_interval
 mkdir -p "$CRON_DIR" || { echo "错误：无法创建定时目录"; exit 1; }
-printf '%s %s * * %s /system/bin/sh %s/Main.sh\n' "$MINUTE" "$HOUR" "$WEEKDAY1" "$MODDIR" > "$TMP_FILE" || { echo "错误：写入 Cron 文件失败"; exit 1; }
+printf '%s %s * * %s /system/bin/sh "%s/Main.sh"\n' "$MINUTE" "$HOUR" "$WEEKDAY1" "$MODDIR" > "$TMP_FILE" || { echo "错误：写入 Cron 文件失败"; exit 1; }
 if [ "$HAS_SECOND" = "1" ]; then
-  printf '%s %s * * %s /system/bin/sh %s/Main.sh\n' "$MINUTE2" "$HOUR2" "$WEEKDAY2" "$MODDIR" >> "$TMP_FILE" || { echo "错误：写入第二个 Cron 条目失败"; exit 1; }
+  printf '%s %s * * %s /system/bin/sh "%s/Main.sh"\n' "$MINUTE2" "$HOUR2" "$WEEKDAY2" "$MODDIR" >> "$TMP_FILE" || { echo "错误：写入第二个 Cron 条目失败"; exit 1; }
 fi
 chmod 600 "$TMP_FILE" 2>/dev/null
 mv -f "$TMP_FILE" "$CRON_FILE" || { echo "错误：更新 Cron 文件失败"; exit 1; }
+printf 'root\n' > "$CRON_DIR/cron.update" 2>/dev/null && chmod 600 "$CRON_DIR/cron.update" 2>/dev/null || :
 
 # Reuse a verified instance; otherwise stop only the PID recorded by this module.
 if [ -f "$PID_FILE" ]; then

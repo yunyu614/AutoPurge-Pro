@@ -27,7 +27,7 @@ jobs:
           while IFS= read -r -d '' file; do
             echo "Checking $file"
             sh -n "$file"
-          done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/Service_Config/Service_*' \) -print0)
+          done < <(find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' -o -path 'source/bin/MTClear' \) -print0)
 
       - name: Test configured APK cleanup boundaries and module-backup preview
         shell: bash
@@ -170,19 +170,15 @@ jobs:
           EOF
           AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" \
             sh source/bin/autopurge_ctl.sh sanitize_rules > "$tmp/sanitize-result.json"
-          AUTOPURGE_MODDIR="$tmp/module" AUTOPURGE_CONFIG_DIR="$tmp/config" MT_TEST_OUT="$tmp/mt-seen.conf" \
-            sh source/bin/autopurge_ctl.sh clean auto > "$tmp/clean-result.txt"
-          python3 - "$tmp/mt-seen.conf" "$tmp/config/名单配置/MT.conf" "$tmp/sanitize-result.json" <<'PY'
+          python3 - "$tmp/config/名单配置/MT.conf" "$tmp/sanitize-result.json" <<'PY'
           import sys
-          seen = open(sys.argv[1], encoding="utf-8").read().splitlines()
-          assert open(sys.argv[3], encoding="utf-8").read().strip() == '{"status":"ok"}', sys.argv[3]
-          assert "/data/media/0/com.safe/" in seen, seen
-          assert "/data/media/0/MT2/.recycle/" in seen, seen
+          persisted = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          assert open(sys.argv[2], encoding="utf-8").read().strip() == '{"status":"ok"}', sys.argv[2]
+          assert "/data/media/0/com.safe/" in persisted, persisted
+          assert "/data/media/0/MT2/.recycle/" in persisted, persisted
           for bad in ("/data/media/0/.*", "/data/media/0/.transforms", "/data/media/0/.transforms/synthetic/", "/data/media/0/Download/.*", "/data/media/0/Pictures/.*",
                       "/data/media/0/TWRP/", "/data/media/0/Recordings", "/data/media/0/com.*", "/data/media/0/Tencent/ams/", "/data/media/0/Pictures/dragImgs/"):
-              assert bad not in seen, (bad, seen)
-          persisted = open(sys.argv[2], encoding="utf-8").read().splitlines()
-          assert persisted == seen, (persisted, seen)
+              assert bad not in persisted, (bad, persisted)
           print("MT rule migration and protected path filtering passed")
           PY
           python3 - <<'PY'
@@ -649,8 +645,8 @@ jobs:
         run: |
           set -euo pipefail
           root="/data/media/0/AutoPurge-CI-$RANDOM-$$"
-          protected_file="/data/media/0/Documents/keep-$RANDOM-$.txt"
-          android_protected_file="/data/media/0/Android/keep-$RANDOM-$.bin"
+          protected_file="/data/media/0/Documents/keep-$RANDOM-$$.txt"
+          android_protected_file="/data/media/0/Android/keep-$RANDOM-$$.bin"
           system_file="/data/anr/AutoPurge-CI-$RANDOM-$$.log"
           system_dir="/data/anr/AutoPurge-CI-dir-$RANDOM-$$"
           outside="$(mktemp -d)"
@@ -944,15 +940,22 @@ jobs:
           assert f"style.css?v={code}" in html and f"app.js?v={code}" in html, "cache-busting query must match versionCode"
           assert f'#define VERSION "{plain}"' in Path("source/engine/autopurge_scan.c").read_text(encoding="utf-8")
           assert f"AutoPurge Pro {version}" in Path("source/install.sh").read_text(encoding="utf-8")
+          assert f'ui_print "   AutoPurge Pro {version}"' in Path("source/install.sh").read_text(encoding="utf-8")
           assert f"AutoPurge Pro {version}" in Path("source/bin/interval_daemon.sh").read_text(encoding="utf-8")
+          assert f"当前版本是 **{version}**" in Path("README.md").read_text(encoding="utf-8")
           changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
           assert f"当前发布基线：**{version} · VersionCode {code}" in changelog, "CHANGELOG baseline"
           assert f"## {version}" in changelog, f"CHANGELOG has no section for {version}"
           assert f"**AutoPurge Pro {version} (versionCode {code})**" in Path("source/CHANGELOG.md").read_text(encoding="utf-8")
           assert f"本文以 {version}（VersionCode {code}）" in Path("docs/REPOSITORY_STRUCTURE.md").read_text(encoding="utf-8")
-          assert f"VERSION {plain}" in Path("assets/readme/autopurge-hero.svg").read_text(encoding="utf-8")
+          svg = Path("assets/readme/autopurge-hero.svg").read_text(encoding="utf-8")
+          assert f"VERSION {plain}" in svg and f"version {plain}" in svg
           print(f"version identifiers are consistent: {version} ({code})")
           PY
+
+      - name: Lint cleaning rules and default list templates
+        shell: bash
+        run: python3 tests/rules_lint.py
 
   build-module:
     runs-on: ubuntu-latest

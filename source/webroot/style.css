@@ -1168,6 +1168,7 @@ min-height: 52px;
 /* ---------- Mine page ---------- */
 .mine-page { padding-bottom: 24px; }
 .mine-heading {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1409,7 +1410,8 @@ min-height: 52px;
   .app-icon { width: 42px; height: 42px; font-size: 16px; }
   .tab { font-size: 13px; }
   .scan-num strong { font-size: 19px; }
-  .mine-heading { padding: 18px; }
+  .mine-heading {
+  position: relative; padding: 18px; }
   .mine-heading-mark { width: 52px; height: 52px; flex-basis: 52px; border-radius: 18px; }
 }
 @media (min-width: 520px) {

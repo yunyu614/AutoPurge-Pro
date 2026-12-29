@@ -2,28 +2,15 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: ksu:; object-src 'none'; base-uri 'none'; connect-src 'none';" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>AutoPurge Pro</title>
-  <script>
-    (function () {
-      try {
-        var p = JSON.parse(localStorage.getItem('autopurge_pro_ui_v600') || localStorage.getItem('autopurge_pro_ui_v500') || '{}');
-        var t = p.theme || 'auto';
-        if (t === 'auto') {
-          var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-        } else {
-          document.documentElement.dataset.theme = t;
-        }
-        document.documentElement.dataset.palette = p.palette || 'blue';
-      } catch (_) { document.documentElement.dataset.theme = 'light'; }
-    })();
-  </script>
-  <link rel="stylesheet" href="style.css?v=5008" />
+  <script src="theme-init.js?v=5300"></script>
+  <link rel="stylesheet" href="style.css?v=5300" />
 </head>
 <body>
 
@@ -32,7 +19,7 @@
     <span class="top-logo">AP</span>
     <div class="top-brand-text">
       <span class="top-name">AutoPurge Pro</span>
-      <span class="top-ver" id="topVersion">v5.1.2</span>
+      <span class="top-ver" id="topVersion">v5.3.0</span>
     </div>
   </div>
   <div class="top-status" id="topStatus"><i class="dot"></i><span>连接中</span></div>
@@ -58,10 +45,10 @@
       <button class="btn primary" id="ovCleanBtn" onclick="triggerCleanup('manual')">立即清理</button>
     </div>
     <div class="daemon-strip">
-      <span class="chip" id="chipMain"><i class="dot"></i>主控守护</span>
+      <span class="chip" id="chipMain"><i class="dot"></i>原生引擎</span>
       <span class="chip" id="chipCron"><i class="dot"></i>定时器</span>
-      <span class="chip" id="chipSmart"><i class="dot"></i>MT 监测</span>
-      <span class="chip" id="chipLog"><i class="dot"></i>日志守护</span>
+      <span class="chip" id="chipTrigger"><i class="dot"></i>自动触发</span>
+      <span class="chip" id="chipQuarantine"><i class="dot"></i>安全隔离区</span>
     </div>
   </div>
 
@@ -114,6 +101,7 @@
         <span id="ovUsed">已用 —</span>
         <span id="ovFree">可用 —</span>
       </div>
+      <div id="trendChart" class="trend-chart" style="margin-top:10px"></div>
     </div>
 
     <!-- 总开关：常驻，醒目 -->
@@ -164,13 +152,24 @@
           <label class="switch"><input type="checkbox" id="swDeep" onchange="toggleSwitch('deep_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
-          <div class="row-text"><h4>用引擎执行名单</h4><p>先预演黑名单和 MT 名单，逐条通过保护规则后再删除</p></div>
-          <label class="switch"><input type="checkbox" id="swEngineLists" onchange="toggleSwitch('engine_lists', this.checked)" /><span></span></label>
+          <div class="row-text"><h4>省流模式</h4><p>跳过贴图、特效与离线资源等重下流量成本较高的缓存</p></div>
+          <label class="switch"><input type="checkbox" id="swDataSaver" onchange="toggleSwitch('data_saver_mode', this.checked)" /><span></span></label>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>熄屏自动清理</h4><p>手机熄屏 10 分钟后自动清理，两次至少间隔 6 小时</p></div>
+          <label class="switch"><input type="checkbox" id="swScreenOff" onchange="toggleSwitch('screen_off_cleaning', this.checked)" /><span></span></label>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>安全隔离区（回收站）</h4><p>手动勾选删除的文件先移入隔离区保留 N 天，可随时还原</p></div>
+          <label class="switch"><input type="checkbox" id="swQuarantine" onchange="toggleSwitch('quarantine_enabled', this.checked)" /><span></span></label>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>仅充电时自动深度清理</h4><p>未充电时自动任务仅执行基础清理，保护续航</p></div>
+          <label class="switch"><input type="checkbox" id="swChargeDeep" onchange="toggleSwitch('charge_only_deep', this.checked)" /><span></span></label>
         </div>
         <div class="btn-row" style="margin-top:10px">
           <button class="btn" onclick="applyServices()">应用并启动服务</button>
         </div>
-      </div>
       </div>
     </details>
   </section>
@@ -242,7 +241,7 @@
     <div class="panel">
       <div class="panel-head">
         <h3>专项清理</h3>
-        <button class="btn tiny" id="btnSpecialScan" onclick="scanSpecial()">查看微信 / QQ 聊天媒体占用</button>
+        <button class="btn tiny" id="btnSpecialScan" onclick="scanSpecial()">查看微信 / QQ / Telegram 聊天媒体占用</button>
       </div>
       <div class="note note-danger">聊天图片、视频和文件删除后，在聊天中将无法再查看。</div>
       <div class="scan-hint" id="specialHint">尚未扫描</div>
@@ -338,6 +337,40 @@
       <div id="apkScanHint" class="scan-hint">尚未扫描</div>
       <div id="apkList" class="app-list"><div class="empty">尚未扫描安装包</div></div>
     </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>安全回收站（隔离区） <span class="count" id="quarantineCount">0</span></h3>
+        <div class="head-tools">
+          <button class="btn tiny" onclick="loadQuarantine()">刷新</button>
+          <button class="btn tiny danger" id="btnPurgeQuarantine" onclick="purgeQuarantine()">全部彻底清空</button>
+        </div>
+      </div>
+      <div class="note">移入隔离区的文件会保留设定天数（同分区零拷贝），可一键还原到原路径，到期自动彻底清除。</div>
+      <div id="quarantineList" class="app-list"><div class="empty">点“刷新”查看隔离区内容</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>空文件夹与 0 字节文件</h3>
+        <div class="head-tools">
+          <button class="btn tiny" id="btnScanEmpty" onclick="scanEmpty()">扫描</button>
+          <button class="btn tiny danger" id="btnCleanEmpty" onclick="cleanEmpty()" disabled>清理</button>
+        </div>
+      </div>
+      <div class="note">自动避开受保护媒体与 Android 数据目录，只清理非受保护共享存储中的空目录与 0 字节损坏文件。</div>
+      <div id="emptyHint" class="scan-hint">尚未扫描</div>
+      <div id="emptyList" class="app-list"><div class="empty">尚未扫描</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>目录占用钻取</h3>
+        <button class="btn tiny" onclick="drillDir('/data/media/0')">从内部存储开始</button>
+      </div>
+      <div class="rule-path" id="drillPath">/data/media/0</div>
+      <div id="drillList" class="app-list"><div class="empty">点上方按钮逐级查看目录体积</div></div>
+    </div>
   </section>
 
     <section id="page-mine" class="page mine-page">
@@ -349,16 +382,16 @@
       <div class="mine-project-top">
         <div class="mine-mark">AP</div>
         <div class="mine-project-title"><h3>AutoPurge Pro</h3><p>Android Root 清理与空间管理</p></div>
-        <span class="mine-version" id="mineVersion">v5.1.2</span>
+        <span class="mine-version" id="mineVersion">v5.3.0</span>
       </div>
       <div class="mine-project-meta">
         <div><span>项目作者</span><strong>liancan</strong></div>
         <div><span>项目类型</span><strong>KernelSU / Root 模块</strong></div>
       </div>
       <div class="mine-links">
-        <a class="mine-link primary-link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener"><span>GitHub 项目主页</span><b>↗</b></a>
-        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/releases" target="_blank" rel="noopener"><span>版本与模块下载</span><b>↗</b></a>
-        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/issues" target="_blank" rel="noopener"><span>问题反馈与建议</span><b>↗</b></a>
+        <a class="mine-link primary-link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener noreferrer"><span>GitHub 项目主页</span><b>↗</b></a>
+        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/releases" target="_blank" rel="noopener noreferrer"><span>版本与模块下载</span><b>↗</b></a>
+        <a class="mine-link" href="https://github.com/yunyu614/AutoPurge-Pro/issues" target="_blank" rel="noopener noreferrer"><span>问题反馈与建议</span><b>↗</b></a>
       </div>
     </div>
     <div class="mine-section-label">快捷管理</div>
@@ -397,9 +430,11 @@
         <div class="note" id="ruleHint">黑名单里的路径会被清理；白名单里的路径永远不清理。</div>
         <div class="rule-path" id="rulePath">—</div>
         <div class="rule-tools">
-          <input class="input" id="ruleNewPath" placeholder="输入绝对路径，如 /data/media/0/xxx" />
+          <input class="input" id="ruleNewPath" placeholder="输入绝对路径，白名单支持包名如 com.tencent.mm" />
           <button class="btn primary" onclick="addRuleItem()">添加</button>
+          <button class="btn" onclick="testSingleRule()">试跑</button>
         </div>
+        <div class="scan-hint left" id="ruleTestResult"></div>
         <div class="rule-list" id="ruleList"><div class="empty">加载中…</div></div>
         <div class="panel-foot">
           <span class="foot-sum" id="ruleCount">0 条</span>
@@ -465,24 +500,77 @@
         <span class="fold-state" id="schedState">—</span>
       </summary>
       <div class="fold-body">
-        <div class="note">按下面设定的时间执行自动清理。需要先打开总开关与「定时清理」。</div>
+        <div class="note">支持每天固定时间或按固定间隔执行，修改保存后立即热重载生效。</div>
         <div class="row-item">
-          <div class="row-text"><h4>第一次</h4></div>
-          <input class="input tiny-input" id="schedHour" type="number" min="0" max="23" value="0" />
-          <span class="sep">:</span>
-          <input class="input tiny-input" id="schedMin" type="number" min="0" max="59" value="0" />
+          <div class="row-text"><h4>调度模式</h4></div>
+          <div class="seg small" id="schedModeSeg">
+            <button class="seg-btn active" id="modeDaily" onclick="setSchedModeUI('daily')">每天定时</button>
+            <button class="seg-btn" id="modeInterval" onclick="setSchedModeUI('interval')">按间隔</button>
+          </div>
         </div>
-        <div class="row-item">
-          <div class="row-text"><h4>第二次</h4><p>留空表示每天只执行一次</p></div>
-          <input class="input tiny-input" id="schedHour2" type="number" min="0" max="23" placeholder="—" />
-          <span class="sep">:</span>
-          <input class="input tiny-input" id="schedMin2" type="number" min="0" max="59" placeholder="—" />
+        <div id="schedDailyBox">
+          <div class="row-item">
+            <div class="row-text"><h4>第一次</h4></div>
+            <input class="input tiny-input" id="schedHour" type="number" min="0" max="23" value="0" />
+            <span class="sep">:</span>
+            <input class="input tiny-input" id="schedMin" type="number" min="0" max="59" value="0" />
+          </div>
+          <div class="row-item">
+            <div class="row-text"><h4>第二次</h4><p>留空表示每天只执行一次</p></div>
+            <input class="input tiny-input" id="schedHour2" type="number" min="0" max="23" placeholder="—" />
+            <span class="sep">:</span>
+            <input class="input tiny-input" id="schedMin2" type="number" min="0" max="59" placeholder="—" />
+          </div>
+        </div>
+        <div id="schedIntervalBox" hidden>
+          <div class="row-item">
+            <div class="row-text"><h4>每隔</h4></div>
+            <input class="input tiny-input" id="schedIntervalVal" type="number" min="1" max="720" value="6" />
+            <select class="input tiny-input" id="schedIntervalUnit" style="width:auto">
+              <option value="minute">分钟</option>
+              <option value="hour" selected>小时</option>
+              <option value="day">天</option>
+            </select>
+          </div>
         </div>
         <div class="btn-row">
-          <button class="btn primary" onclick="saveSchedule()">保存并应用</button>
+          <button class="btn primary" id="btnSaveSchedule" onclick="saveSchedule()">保存并应用</button>
           <button class="btn" onclick="loadSchedule()">重新读取</button>
         </div>
         <div class="note" id="schedNote" style="margin-top:8px">—</div>
+      </div>
+    </details>
+
+    <details class="panel fold">
+      <summary>
+        <h3>智能功耗与安全策略</h3>
+        <span class="fold-state" id="policyState">已启用</span>
+      </summary>
+      <div class="fold-body">
+        <div class="row-item">
+          <div class="row-text"><h4>低空间触发阈值</h4><p>可用空间低于该比例时触发清理（0=关闭）</p></div>
+          <select class="input tiny-input" id="selLowStorage" style="width:auto" onchange="setSelectConfig('low_storage_percent', this.value)">
+            <option value="0">关闭</option><option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option><option value="30">30%</option>
+          </select>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>最低电量保护</h4><p>低于此电量顺延自动清理</p></div>
+          <select class="input tiny-input" id="selMinBattery" style="width:auto" onchange="setSelectConfig('min_battery_percent', this.value)">
+            <option value="0">不限</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option><option value="30">30%</option><option value="40">40%</option>
+          </select>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>温控避让阈值</h4><p>电池高于此温度顺延自动清理</p></div>
+          <select class="input tiny-input" id="selMaxTemp" style="width:auto" onchange="setSelectConfig('max_temp_c', this.value)">
+            <option value="0">不限</option><option value="38">38℃</option><option value="40">40℃</option><option value="42">42℃</option><option value="45">45℃</option>
+          </select>
+        </div>
+        <div class="row-item">
+          <div class="row-text"><h4>隔离区保留天数</h4><p>超过天数自动彻底清除</p></div>
+          <select class="input tiny-input" id="selQuarantineDays" style="width:auto" onchange="setSelectConfig('quarantine_days', this.value)">
+            <option value="1">1 天</option><option value="3">3 天</option><option value="7">7 天</option><option value="14">14 天</option><option value="30">30 天</option>
+          </select>
+        </div>
       </div>
     </details>
 
@@ -493,11 +581,17 @@
       </summary>
       <div class="fold-body">
         <div class="btn-row">
+          <button class="btn" onclick="runMaint('trim_caches')">系统缓存裁剪</button>
+          <button class="btn" onclick="runMaint('fstrim')">闪存 FSTRIM</button>
+          <button class="btn" onclick="exportConfigBackup()">备份配置</button>
+          <button class="btn" onclick="runMaint('diag')">环境诊断</button>
+        </div>
+        <div class="btn-row" style="margin-top:8px">
           <button class="btn" onclick="resetStats()">重置统计</button>
           <button class="btn" onclick="clearLogs()">清空日志</button>
           <button class="btn" onclick="openLogs()">功能日志</button>
         </div>
-        <div class="note" style="margin-top:8px">重置统计会清空累计文件数、目录数与释放空间记录；日志清空后不可恢复。</div>
+        <div class="note" id="maintNote" style="margin-top:8px">重置统计会清空累计文件数、目录数与释放空间记录；日志清空后不可恢复。</div>
       </div>
     </details>
 
@@ -517,9 +611,9 @@
 
     <div class="panel">
       <div class="panel-head"><h3>关于</h3></div>
-      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.1.2</span></div>
+      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.3.0</span></div>
       <div class="row-item"><div class="row-text"><h4>作者</h4></div><span class="val">liancan</span></div>
-      <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener">GitHub ↗</a></div>
+      <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
     </div>
   </section>
 
@@ -557,7 +651,7 @@
 </nav>
 
 <div id="toastBox" class="toast">操作成功</div>
-<script src="app.js?v=5008"></script>
-<script src="ui-effects.js?v=5008"></script>
+<script src="app.js?v=5300"></script>
+<script src="ui-effects.js?v=5300"></script>
 </body>
 </html>

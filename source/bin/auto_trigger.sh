@@ -1,56 +1,169 @@
 #!/system/bin/sh
-# AutoPurge Pro - 自动触发守护
-#
-# 手机熄屏一段时间后，或可用空间低于设定比例时，执行一次自动清理。
-# 这样清理发生在用户没有使用手机的时候，感觉不到任何卡顿。
-# 守护每分钟醒来一次，只读一次屏幕状态和一次磁盘剩余空间，开销可以忽略。
-#
-# 用法：
-#   auto_trigger.sh run     前台运行（由 apply_services 在后台拉起）
-#   auto_trigger.sh stop    停止
-#   auto_trigger.sh status  输出 JSON 状态
+# AutoPurge Pro 自动触发守护进程 (v5.3.0)
+# 支持：
+#   1. 熄屏持续 10 分钟后自动清理（两次至少间隔 6 小时）
+#   2. 可用空间低于 low_storage_percent 时在熄屏期触发（独立于熄屏开关，两次至少间隔 1 小时）
+#   3. 电量低于 min_battery_percent 或电池温度高于 max_temp_c 时自动顺延，保护续航与温控
 
-MODDIR="${AUTOPURGE_MODDIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}"
-[ -d "$MODDIR/bin" ] || MODDIR="$(dirname -- "$(dirname -- "$0")")"
+PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+export PATH
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
+MODDIR="${AUTOPURGE_MODDIR:-$(dirname -- "$SCRIPT_DIR")}"
 CONFIG_DIR="${AUTOPURGE_CONFIG_DIR:-/data/media/0/Android/Clear/清理垃圾}"
 MAIN_CONF="$CONFIG_DIR/配置.conf"
-LAST_AUTO="$CONFIG_DIR/Last_auto_clean"
 PID_FILE="$MODDIR/auto_trigger.pid"
 START_FILE="$MODDIR/auto_trigger.starttime"
 LOCK_DIR="$MODDIR/.auto_trigger.lock"
-SCRIPT_PATH="$MODDIR/bin/auto_trigger.sh"
+STATE_FILE="$MODDIR/auto_trigger.state"
+LOG_FILE="$MODDIR/auto_trigger.log"
 
-OFF_DELAY=600            # 熄屏满 10 分钟后才清理
-OFF_INTERVAL=21600       # 熄屏触发的清理至少间隔 6 小时
-LOW_INTERVAL=3600        # 空间不足触发的清理至少间隔 1 小时
+SCREEN_OFF_WAIT=600
+SCREEN_OFF_COOLDOWN=21600
+LOW_STORAGE_COOLDOWN=3600
 
 getv() {
-    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$2" 2>/dev/null | tail -n1 | tr -d ' \r\t'
+    local v
+    [ -f "$2" ] || { printf '%s' "${3:-}"; return 0; }
+    v=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$2" 2>/dev/null | tail -n1 | tr -d ' \r\t')
+    [ -n "$v" ] && printf '%s' "$v" || printf '%s' "${3:-}"
+}
+
+log_line() {
+    local sz=0
+    [ -f "$LOG_FILE" ] || : > "$LOG_FILE" 2>/dev/null
+    sz=$(wc -c < "$LOG_FILE" 2>/dev/null | tr -d ' ')
+    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+    [ "$sz" -gt 1048576 ] && mv -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null && : > "$LOG_FILE"
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE" 2>/dev/null
 }
 
 proc_start_time() {
-    local pid="$1"
-    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-    [ -r "/proc/$pid/stat" ] || return 1
-    sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{ if ($20 ~ /^[0-9]+$/) print $20; else exit 1 }'
-}
-
-pid_is_daemon() {
-    local pid="$1" cmd="" expected_start="" actual_start=""
-    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-    kill -0 "$pid" 2>/dev/null || return 1
-    [ -r "/proc/$pid/cmdline" ] || return 1
-    cmd="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
-    case "$cmd" in *"$SCRIPT_PATH"*) ;; *) return 1 ;; esac
-    expected_start="$(cat "$START_FILE" 2>/dev/null | tr -d ' \r\n')"
-    actual_start="$(proc_start_time "$pid" 2>/dev/null)"
-    [ -n "$actual_start" ] || return 1
-    [ -z "$expected_start" ] || [ "$actual_start" = "$expected_start" ]
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$1/stat" ] || return 1
+    sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{ if ($20 ~ /^[0-9]+$/) print $20; else exit 1 }'
 }
 
 read_pid() {
-    [ -f "$PID_FILE" ] || return 1
-    cat "$PID_FILE" 2>/dev/null | tr -d ' \r\n'
+    [ -f "$PID_FILE" ] && cat "$PID_FILE" 2>/dev/null | tr -d ' \r\n'
+}
+
+pid_is_daemon() {
+    local pid="$1" cmd expected actual
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$pid" 2>/dev/null || return 1
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    cmd=$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+    case "$cmd" in *auto_trigger.sh*run*) ;; *) return 1 ;; esac
+    expected=$(cat "$START_FILE" 2>/dev/null | tr -d ' \r\n')
+    actual=$(proc_start_time "$pid" 2>/dev/null)
+    [ -n "$actual" ] || return 1
+    [ -z "$expected" ] || [ "$actual" = "$expected" ]
+}
+
+stop_daemon() {
+    local pid stopped=0
+    pid="$(read_pid)"
+    if pid_is_daemon "$pid"; then
+        kill "$pid" 2>/dev/null
+        while [ "$stopped" -lt 5 ] && kill -0 "$pid" 2>/dev/null; do
+            sleep 1
+            stopped=$((stopped + 1))
+        done
+        if pid_is_daemon "$pid"; then
+            kill -9 "$pid" 2>/dev/null
+        fi
+    fi
+    if [ "$(read_pid)" = "$pid" ]; then
+        rm -f "$PID_FILE" "$START_FILE"
+        rm -rf "$LOCK_DIR" 2>/dev/null
+    fi
+}
+
+enabled_now() {
+    local master sw low
+    master="$(getv master_switch "$MAIN_CONF" "true")"
+    [ "$master" = "false" ] && return 1
+    sw="$(getv screen_off_cleaning "$MAIN_CONF" "true")"
+    low="$(getv low_storage_percent "$MAIN_CONF" "10")"
+    case "$low" in ''|*[!0-9]*) low=0 ;; esac
+    [ "$sw" != "false" ] || [ "$low" -gt 0 ]
+}
+
+screen_state() {
+    local out
+    out=$(dumpsys power 2>/dev/null | grep -m1 -E 'mWakefulness=|Display Power: state=')
+    case "$out" in
+        *Awake*|*state=ON*) echo "on" ;;
+        *Asleep*|*Dozing*|*state=OFF*|*state=DOZE*) echo "off" ;;
+        *) echo "unknown" ;;
+    esac
+}
+
+free_percent() {
+    df -Pk /data 2>/dev/null | awk 'NR==2 && $2+0 > 0 { printf "%d", int(($4 * 100) / $2) }'
+}
+
+battery_ok() {
+    local min_bat max_temp cap temp
+    min_bat="$(getv min_battery_percent "$MAIN_CONF" "20")"
+    max_temp="$(getv max_temp_c "$MAIN_CONF" "42")"
+    case "$min_bat" in ''|*[!0-9]*) min_bat=0 ;; esac
+    case "$max_temp" in ''|*[!0-9]*) max_temp=0 ;; esac
+    if [ "$min_bat" -gt 0 ] && [ -r /sys/class/power_supply/battery/capacity ]; then
+        cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null | tr -d ' \r\n')
+        case "$cap" in ''|*[!0-9]*) ;; *)
+            if [ "$cap" -lt "$min_bat" ]; then
+                log_line "当前电量 ${cap}% 低于阈值 ${min_bat}%，顺延本次自动清理"
+                return 1
+            fi
+            ;;
+        esac
+    fi
+    if [ "$max_temp" -gt 0 ] && [ -r /sys/class/power_supply/battery/temp ]; then
+        temp=$(cat /sys/class/power_supply/battery/temp 2>/dev/null | tr -d ' \r\n')
+        case "$temp" in ''|*[!0-9]*) ;; *)
+            # Android battery/temp 单位为 0.1℃
+            if [ "$temp" -gt $((max_temp * 10)) ]; then
+                log_line "当前电池温度 $((temp / 10))℃ 高于阈值 ${max_temp}℃，顺延本次自动清理"
+                return 1
+            fi
+            ;;
+        esac
+    fi
+    return 0
+}
+
+trigger_clean() {
+    local reason="$1"
+    log_line "触发自动清理：$reason"
+    /system/bin/sh "$MODDIR/Main.sh" >> "$LOG_FILE" 2>&1
+    date +%s > "$STATE_FILE" 2>/dev/null
+}
+
+acquire_daemon_lock() {
+    local owner
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null
+        return 0
+    fi
+    owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
+    if [ -n "$owner" ] && pid_is_daemon "$owner"; then
+        return 1
+    fi
+    rm -rf "$LOCK_DIR" 2>/dev/null
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null
+        return 0
+    fi
+    return 1
+}
+
+release_daemon_lock() {
+    local owner
+    owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
+    [ "$owner" = "$$" ] && rm -rf "$LOCK_DIR" 2>/dev/null
+    [ "$(read_pid)" = "$$" ] && rm -f "$PID_FILE" "$START_FILE"
 }
 
 write_pid() {
@@ -61,87 +174,8 @@ write_pid() {
     return 0
 }
 
-stop_daemon() {
-    local pid child cmd
-    pid="$(read_pid)"
-    if pid_is_daemon "$pid" && [ "$pid" != "$$" ]; then
-        # 先结束 sleep 子进程，让守护进程立即从等待中返回
-        for child in $(cat "/proc/$pid/task/$pid/children" 2>/dev/null); do
-            case "$child" in ''|*[!0-9]*) continue ;; esac
-            cmd="$(tr '\000' ' ' < "/proc/$child/cmdline" 2>/dev/null)"
-            case "$cmd" in *sleep*) kill "$child" 2>/dev/null ;; esac
-        done
-        kill "$pid" 2>/dev/null
-        local n=0
-        while [ "$n" -lt 5 ] && kill -0 "$pid" 2>/dev/null; do
-            sleep 1
-            n=$((n + 1))
-        done
-        kill -9 "$pid" 2>/dev/null
-    fi
-    rm -f "$PID_FILE" "$START_FILE" "$START_FILE.tmp"
-    rm -f "$LOCK_DIR/pid" 2>/dev/null
-    rmdir "$LOCK_DIR" 2>/dev/null
-}
-
-enabled_now() {
-    [ "$(getv master_switch "$MAIN_CONF")" != "false" ] && [ "$(getv screen_off_cleaning "$MAIN_CONF" "true")" != "false" ]
-}
-
-screen_state() {
-    # 输出 Awake / Asleep / Dozing；读不到时输出空，此时不触发熄屏清理
-    dumpsys power 2>/dev/null | grep -m1 -o 'mWakefulness=[A-Za-z]*' | cut -d= -f2
-}
-
-free_percent() {
-    # 输出 /data 可用空间百分比；读不到时输出空
-    df -k /data 2>/dev/null | awk 'NR == 2 { if ($2 + 0 > 0) printf "%d", $4 * 100 / $2 }'
-}
-
-run_cleanup_now() {
-    AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" \
-        /system/bin/sh "$MODDIR/Main.sh" >> "$MODDIR/auto_trigger.log" 2>&1
-    date +%s > "$LAST_AUTO" 2>/dev/null
-    chmod 644 "$LAST_AUTO" 2>/dev/null
-}
-
-acquire_daemon_lock() {
-    local owner
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
-            rmdir "$LOCK_DIR" 2>/dev/null
-            return 1
-        }
-        return 0
-    fi
-    owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
-    if pid_is_daemon "$owner"; then
-        return 1
-    fi
-    rm -f "$LOCK_DIR/pid" 2>/dev/null
-    rmdir "$LOCK_DIR" 2>/dev/null
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || {
-            rmdir "$LOCK_DIR" 2>/dev/null
-            return 1
-        }
-        return 0
-    fi
-    return 1
-}
-
-release_daemon_lock() {
-    local owner
-    owner=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')
-    if [ "$owner" = "$$" ]; then
-        rm -f "$LOCK_DIR/pid" 2>/dev/null
-        rmdir "$LOCK_DIR" 2>/dev/null
-    fi
-}
-
 run_loop() {
-    local off_since="" last_auto now state low_pct pct sleep_pid cleaned_this_tick
-
+    local off_since="" last_auto now state low_pct pct sleep_pid="" screen_sw
     if ! acquire_daemon_lock; then
         exit 0
     fi
@@ -150,88 +184,77 @@ run_loop() {
         exit 1
     fi
     RUNNING=1
-    trap 'RUNNING=0' TERM INT HUP
-    trap 'kill ${sleep_pid:-0} 2>/dev/null; release_daemon_lock; exit 0' EXIT
+    trap '' HUP
+    trap 'RUNNING=0' TERM INT
+    trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null; release_daemon_lock; exit 0' EXIT
 
+    log_line "自动触发守护已启动（PID $$）"
     while [ "$RUNNING" = 1 ]; do
-        # 用 wait 等待子进程：收到停止信号时 trap 会立即执行，不必等 sleep 结束。
         sleep 60 &
         sleep_pid=$!
         wait "$sleep_pid"
-        if [ "$RUNNING" != 1 ]; then
-            kill "$sleep_pid" 2>/dev/null
-            break
-        fi
+        sleep_pid=""
+        [ "$RUNNING" = 1 ] || break
         if ! enabled_now; then
-            log_line "总开关或熄屏清理已关闭，守护进程退出"
+            log_line "自动触发开关均已关闭，守护进程退出"
             break
         fi
         now=$(date +%s)
         state=$(screen_state)
-        case "$state" in
-            Asleep|Dozing) [ -n "$off_since" ] || off_since="$now" ;;
-            *) off_since="" ;;
-        esac
-        last_auto=$(cat "$LAST_AUTO" 2>/dev/null | tr -d ' \r\n')
+        last_auto=$(cat "$STATE_FILE" 2>/dev/null | tr -d ' \r\n')
         case "$last_auto" in ''|*[!0-9]*) last_auto=0 ;; esac
 
-        cleaned_this_tick=0
-        if [ -n "$off_since" ] && [ $((now - off_since)) -ge "$OFF_DELAY" ] && \
-           [ $((now - last_auto)) -ge "$OFF_INTERVAL" ]; then
-            log_line "手机已熄屏一段时间，开始自动清理"
-            run_cleanup_now
-            off_since=""
-            cleaned_this_tick=1
-        fi
-
-        # 仅在熄屏/待机状态检查低空间触发，避免用户正在使用手机时引发卡顿
-        if [ "$cleaned_this_tick" -eq 0 ] && [ -n "$off_since" ]; then
-            low_pct=$(getv low_storage_percent "$MAIN_CONF" "10")
-            case "$low_pct" in ''|*[!0-9]*) low_pct=10 ;; esac
-            if [ "$low_pct" -gt 0 ]; then
+        if [ "$state" = "off" ]; then
+            [ -n "$off_since" ] || off_since="$now"
+            screen_sw="$(getv screen_off_cleaning "$MAIN_CONF" "true")"
+            low_pct="$(getv low_storage_percent "$MAIN_CONF" "10")"
+            case "$low_pct" in ''|*[!0-9]*) low_pct=0 ;; esac
+            if [ "$screen_sw" != "false" ] &&
+               [ $((now - off_since)) -ge "$SCREEN_OFF_WAIT" ] &&
+               [ $((now - last_auto)) -ge "$SCREEN_OFF_COOLDOWN" ]; then
+                if battery_ok; then
+                    trigger_clean "熄屏自动清理"
+                    last_auto=$(date +%s)
+                fi
+            elif [ "$low_pct" -gt 0 ] && [ $((now - last_auto)) -ge "$LOW_STORAGE_COOLDOWN" ]; then
                 pct=$(free_percent)
-                if [ -n "$pct" ] && [ "$pct" -lt "$low_pct" ] && [ $((now - last_auto)) -ge "$LOW_INTERVAL" ]; then
-                    log_line "熄屏且可用空间低于 ${low_pct}%（当前 ${pct}%），开始自动清理"
-                    run_cleanup_now
+                case "$pct" in ''|*[!0-9]*) pct=100 ;; esac
+                if [ "$pct" -lt "$low_pct" ] && battery_ok; then
+                    trigger_clean "空间不足（可用 ${pct}% < ${low_pct}%）"
                 fi
             fi
+        else
+            off_since=""
         fi
     done
-
-    if [ "$(read_pid)" = "$$" ]; then
-        rm -f "$PID_FILE" "$START_FILE"
-    fi
     release_daemon_lock
     log_line "自动触发守护已退出"
 }
 
-log_line() {
-    local log="$MODDIR/auto_trigger.log" size
-    [ -f "$log" ] || : > "$log" 2>/dev/null
-    size=$(wc -c < "$log" 2>/dev/null | tr -d ' ')
-    case "$size" in ''|*[!0-9]*) size=0 ;; esac
-    if [ "$size" -gt 1048576 ]; then
-        mv -f "$log" "$log.1" 2>/dev/null && : > "$log"
-    fi
-    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$log" 2>/dev/null
-    chmod 600 "$log" 2>/dev/null
-}
-
 show_status() {
-    local pid running=false last
+    local pid last running=false sw low min_bat max_temp
     pid="$(read_pid)"
     if pid_is_daemon "$pid"; then running=true; else pid=""; fi
-    last=$(cat "$LAST_AUTO" 2>/dev/null | tr -d ' \r\n')
+    last=$(cat "$STATE_FILE" 2>/dev/null | tr -d ' \r\n')
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
-    printf '{"running":%s,"pid":"%s","last_auto_epoch":%s,"screen_off_cleaning":"%s","low_storage_percent":"%s"}\n' \
-        "$running" "$pid" "$last" \
-        "$(getv screen_off_cleaning "$MAIN_CONF" "true")" \
-        "$(getv low_storage_percent "$MAIN_CONF" "10")"
+    sw="$(getv screen_off_cleaning "$MAIN_CONF" "true")"
+    case "$sw" in true|false) ;; *) sw="true" ;; esac
+    low="$(getv low_storage_percent "$MAIN_CONF" "10")"
+    case "$low" in ''|*[!0-9]*) low="10" ;; esac
+    min_bat="$(getv min_battery_percent "$MAIN_CONF" "20")"
+    case "$min_bat" in ''|*[!0-9]*) min_bat="20" ;; esac
+    max_temp="$(getv max_temp_c "$MAIN_CONF" "42")"
+    case "$max_temp" in ''|*[!0-9]*) max_temp="42" ;; esac
+    printf '{"running":%s,"pid":"%s","last_auto_epoch":%s,"screen_off_cleaning":"%s","low_storage_percent":"%s","min_battery_percent":"%s","max_temp_c":"%s"}\n' \
+        "$running" "$pid" "$last" "$sw" "$low" "$min_bat" "$max_temp"
 }
 
 case "$1" in
     run) run_loop ;;
     stop) stop_daemon; echo '{"status":"stopped"}' ;;
     status) show_status ;;
-    *) echo "Usage: $0 {run|stop|status}"; exit 2 ;;
+    *)
+        echo "Usage: $0 {run|stop|status}"
+        exit 2
+        ;;
 esac

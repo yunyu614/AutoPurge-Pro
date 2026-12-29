@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro v5.1.2 间隔调度守护
+# AutoPurge Pro v5.3.0 间隔调度守护
 # Author: liancan
 #
 # 为什么不用 crond 的 */N：
@@ -180,7 +180,9 @@ stop_daemon() {
             sleep 1
             stopped=$((stopped + 1))
         done
-        kill -9 "$pid" 2>/dev/null
+        if pid_is_daemon "$pid"; then
+            kill -9 "$pid" 2>/dev/null
+        fi
     fi
     # 仅清理仍指向本次停止目标的 PID 文件，避免覆盖并发启动的新实例。
     [ "$(read_pid)" = "$pid" ] && { rm -f "$PID_FILE" "$START_FILE"; }
@@ -230,9 +232,9 @@ run_loop() {
         return 1
     }
 
-    # 信号只置标志位，等待中的 sleep 子进程会被 stop_daemon 结束
     RUNNING=1
-    trap 'RUNNING=0' TERM INT HUP
+    trap '' HUP
+    trap 'RUNNING=0' TERM INT
 
     local bad_cfg_count=0
     log_line "间隔守护已启动（PID $$）"
@@ -323,16 +325,19 @@ run_loop() {
 }
 
 show_status() {
-    local pid next running=false
+    local pid next running=false mode iv unit
     pid="$(read_pid)"
     if pid_is_daemon "$pid"; then running=true; else pid=""; fi
     next="$(state_get next)"
     case "$next" in ''|*[!0-9]*) next=0 ;; esac
+    mode="$(getv Set_Mode "$CONFIG_FILE")"
+    case "$mode" in daily|interval) ;; *) mode="daily" ;; esac
+    iv="$(getv Set_Interval "$CONFIG_FILE")"
+    case "$iv" in ''|*[!0-9]*) iv="6" ;; esac
+    unit="$(getv Set_Interval_Unit "$CONFIG_FILE")"
+    case "$unit" in minute|hour|day) ;; *) unit="hour" ;; esac
     printf '{"running":%s,"pid":"%s","next_epoch":%s,"mode":"%s","interval":"%s","unit":"%s"}\n' \
-        "$running" "$pid" "$next" \
-        "$(getv Set_Mode "$CONFIG_FILE")" \
-        "$(getv Set_Interval "$CONFIG_FILE")" \
-        "$(getv Set_Interval_Unit "$CONFIG_FILE")"
+        "$running" "$pid" "$next" "$mode" "$iv" "$unit"
 }
 
 case "$1" in

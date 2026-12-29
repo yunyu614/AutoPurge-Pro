@@ -1,5 +1,5 @@
 ##########################################################################################
-# AutoPurge Pro v5.1.2 安装脚本
+# AutoPurge Pro v5.3.0 安装脚本
 # Author: liancan
 ##########################################################################################
 SKIPMOUNT=false
@@ -103,14 +103,14 @@ ask_feature_default() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v5.1.1"
+    ui_print "   AutoPurge Pro v5.3.0"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
-    ui_print " - 一键清理: 先显示可清理大小，清理后按类别显示结果"
-    ui_print " - 分档清理: 基础清理、深度清理，以及需要手动勾选的专项清理"
-    ui_print " - 自动清理: 定时、熄屏 10 分钟后、可用空间不足时"
-    ui_print " - 名单预览: 黑名单和 MT 名单由引擎逐条检查后执行"
-    ui_print " - 安装完成后可在 WebUI 的首页和“我的”页面调整各个开关"
+    ui_print " - 一键清理: 精准透明账单，支持省流模式与可恢复安全隔离区"
+    ui_print " - 分档清理: 基础清理、深度清理、微信/QQ/Telegram 专项清理"
+    ui_print " - 智能调度: 定时、熄屏、低空间、电量与温控感知自动清理"
+    ui_print " - 极简纯开源: 移除旧版无源码二进制，全部由原生安全引擎执行"
+    ui_print " - 安装完成后可在 WebUI 调整所有开关与规则"
     ui_print "===================================================="
 }
 
@@ -122,43 +122,36 @@ on_install() {
     fi
 
     TARGET_DIR="/data/media/0/Android/Clear/清理垃圾"
-    mkdir -p "$TARGET_DIR/名单配置" "$TARGET_DIR/自定义定时设置"
-
-    ui_print ""
-    ui_print "------------- [ 自动清理向导 ] -------------"
-    ui_print "  按 [音量+] = 开启，按 [音量-] = 关闭"
-    ui_print "  每按一次对应一个问题，安装后可在 WebUI 修改"
-    ui_print "---------------------------------------------"
-
-    ask_feature "1/5" "自动清理总开关" \
-        "关闭后所有自动任务都不会执行，手动清理不受影响"
-    SET_MASTER="$ASK_RESULT"
-
-    ask_feature "2/5" "定时清理" \
-        "按设定的时间自动清理，默认每天 00:00 和 12:00 各一次"
-    SET_TIMED="$ASK_RESULT"
-
-    ask_feature "3/5" "APK 安装包清理" \
-        "仅清理配置下载目录内 2 层以内的 APK / XAPK / APKS / APKM，不触碰其他目录"
-    SET_APK="$ASK_RESULT"
-
-    ask_feature "4/5" "模块残留清理" \
-        "仅清理本模块目录内明确的 .bak / .backup 备份"
-    SET_MOD_RESIDUE="$ASK_RESULT"
-
-    ask_feature "5/5" "深度清理" \
-        "清理可重新下载的应用缓存（网页、广告、插件与离线资源），应用会按需重新下载"
-    SET_DEEP="$ASK_RESULT"
-
-    ui_print "---------------------------------------------"
-    ui_print "  向导完成，后续可在 WebUI 概览页随时调整"
-    ui_print ""
+    mkdir -p "$TARGET_DIR/名单配置" "$TARGET_DIR/自定义定时设置" "/data/adb/autopurge"
+    chmod 0700 "/data/adb/autopurge" 2>/dev/null
 
     CONFIG_WAS_PRESENT=false
     if [ -f "$TARGET_DIR/配置.conf" ]; then
         CONFIG_WAS_PRESENT=true
+        ui_print "- 检测到已有配置，覆盖升级保留全部开关、名单、定时与历史记录"
     else
         cp -f "$MODPATH/Configuration_File/配置.conf" "$TARGET_DIR/配置.conf"
+        ui_print ""
+        ui_print "------------- [ 首次安装自动清理向导 ] -------------"
+        ui_print "  按 [音量+] = 开启，按 [音量-] = 关闭"
+        ui_print "  若当前环境无音量键输入，将自动采用推荐默认配置"
+        ui_print "----------------------------------------------------"
+
+        SET_MASTER="true"; SET_TIMED="true"; SET_APK="true"; SET_MOD_RESIDUE="true"; SET_DEEP="true"
+        if command -v getevent >/dev/null 2>&1; then
+            ask_feature "1/5" "自动清理总开关" "关闭后所有自动任务都不会执行，手动清理不受影响"
+            SET_MASTER="$ASK_RESULT"
+            ask_feature "2/5" "定时清理" "按设定的时间自动清理，默认每天 00:00 和 12:00 各一次"
+            SET_TIMED="$ASK_RESULT"
+            ask_feature "3/5" "APK 安装包清理" "仅清理配置下载目录内 2 层以内的 APK / XAPK / APKS / APKM"
+            SET_APK="$ASK_RESULT"
+            ask_feature "4/5" "模块残留清理" "仅清理本模块目录内明确的 .bak / .backup 备份"
+            SET_MOD_RESIDUE="$ASK_RESULT"
+            ask_feature "5/5" "深度清理" "清理可重新下载的应用缓存（网页、广告、插件与离线资源）"
+            SET_DEEP="$ASK_RESULT"
+        else
+            ui_print "- 未检测到 getevent，已自动采用模板默认配置"
+        fi
     fi
 
     set_conf() {
@@ -233,18 +226,19 @@ set_permissions() {
         fi
     done
     set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
-    set_perm_recursive "$MODPATH/engine" 0 0 0755 0755
-    set_perm_recursive "$MODPATH/Service_Config" 0 0 0755 0755
+    set_perm_recursive "$MODPATH/engine" 0 0 0755 0644
+    [ -f "$MODPATH/engine/autopurge_scan" ] && set_perm "$MODPATH/engine/autopurge_scan" 0 0 0755
+    if [ "${KSU:-false}" != "true" ] && [ -d "$MODPATH/webroot" ]; then
+        set_perm_recursive "$MODPATH/webroot" 0 0 0755 0644
+    fi
     set_perm "$MODPATH/Main.sh" 0 0 0755
     set_perm "$MODPATH/bin/interval_daemon.sh" 0 0 0755
     set_perm "$MODPATH/bin/Timing_Settings.sh" 0 0 0755
     set_perm "$MODPATH/bin/auto_trigger.sh" 0 0 0755
+    set_perm "$MODPATH/bin/MTClear" 0 0 0755
     set_perm "$MODPATH/action.sh" 0 0 0755
     set_perm "$MODPATH/service.sh" 0 0 0755
     set_perm "$MODPATH/uninstall.sh" 0 0 0755
-    chmod 2770 "$TARGET_DIR/名单配置" 2>/dev/null
-    chmod 2770 "$TARGET_DIR/自定义定时设置" 2>/dev/null
-    chmod 0755 "$TARGET_DIR/自定义定时设置/Timing_Settings.sh" 2>/dev/null
-    find "$TARGET_DIR/" -type f -name "*.conf" -exec chmod 644 {} + 2>/dev/null
+    find "$TARGET_DIR" -maxdepth 2 -type f -name "*.conf" -exec chmod 644 {} + 2>/dev/null
     ui_print "- 安装完成！请在 KernelSU / APatch / MMRL 中打开 WebUI 使用。"
 }

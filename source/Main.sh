@@ -1,9 +1,8 @@
 #!/system/bin/sh
-# AutoPurge Pro 定时清理入口脚本
-# Author: liancan
+# AutoPurge Pro 定时/自动清理统一入口 (v5.3.0)
+PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+export PATH
 
-MODDIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
-[ -d "$MODDIR" ] || MODDIR="/data/adb/modules/Clear_Rubbish"
-[ -d "$MODDIR" ] || MODDIR="/data/adb/ksu/modules/Clear_Rubbish"
-
-/system/bin/sh "$MODDIR/bin/autopurge_ctl.sh" clean auto >/dev/null 2>&1
+MODDIR="${AUTOPURGE_MODDIR:-${0%/*}}"
+[ -x "$MODDIR/bin/autopurge_ctl.sh" ] || exit 1
+exec /system/bin/sh "$MODDIR/bin/autopurge_ctl.sh" clean auto

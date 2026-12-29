@@ -1,16 +1,20 @@
 #!/system/bin/sh
-# AutoPurge Pro 快捷清理操作脚本 (KernelSU / Magisk Action Button)
-# Author: liancan
+# AutoPurge Pro 模块快捷清理入口 (v5.3.0)
+PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+export PATH
 
-MODDIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
-[ -d "$MODDIR" ] || MODDIR="/data/adb/modules/Clear_Rubbish"
-[ -d "$MODDIR" ] || MODDIR="/data/adb/ksu/modules/Clear_Rubbish"
-
-echo "=========================================="
-echo "   AutoPurge Pro - 立即清理 (by liancan)  "
-echo "=========================================="
-echo "- 正在扫描并清理黑名单与MT垃圾目录..."
-res=$(/system/bin/sh "$MODDIR/bin/autopurge_ctl.sh" clean manual)
+MODDIR="${0%/*}"
+echo "- AutoPurge Pro: 开始执行一键清理..."
+out=$(/system/bin/sh "$MODDIR/bin/autopurge_ctl.sh" clean manual 2>&1)
+rc=$?
+case "$out" in
+    *'"status":"already_running"'*)
+        echo "- 已有清理任务正在运行，本次未重复执行。"
+        exit 0
+        ;;
+esac
+if [ "$rc" -ne 0 ]; then
+    echo "- 清理执行失败（退出码 $rc）：$out" >&2
+    exit "$rc"
+fi
 echo "- 清理完成！"
-echo "- 结果摘要: $res"
-echo "=========================================="

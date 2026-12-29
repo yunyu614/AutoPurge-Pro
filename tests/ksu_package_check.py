@@ -55,7 +55,7 @@ def check_module_prop(data):
             logical[-1] += line
         else:
             logical.append(line)
-        continuation = line.endswith("\\") and not line.endswith("\\\\")
+        continuation = (len(line) - len(line.rstrip("\\"))) % 2 == 1
     if continuation:
         err("prop-line-invalid: module.prop ends with a line continuation")
     for line in logical:
@@ -142,7 +142,8 @@ def check_manifest(path, module_id):
     description = manifest.get("description")
     if isinstance(description, str):
         import os
-        if not os.path.isfile(description):
+        desc_path = os.path.join(os.path.dirname(os.path.abspath(path)), description)
+        if not os.path.isfile(desc_path):
             err(f"manifest-path-missing: description file {description!r} does not exist in the repository")
     return manifest
 

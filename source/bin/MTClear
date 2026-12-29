@@ -1,14 +1,11 @@
 #!/system/bin/sh
-# AutoPurge Pro - MT 名单执行入口
-# SmartClear 在 MT 管理器进入前台时调用这个名字的文件。
-# 默认交给引擎按名单执行：先展开规则，逐条通过保护检查，再删除并记录。
-# 配置里 engine_lists=false 时改用旧版程序 bin/MTClear.legacy。
-MODDIR="${AUTOPURGE_MODDIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}"
-[ -d "$MODDIR/bin" ] || MODDIR="$(dirname -- "$(dirname -- "$0")")"
-CONFIG_DIR="${AUTOPURGE_CONFIG_DIR:-/data/media/0/Android/Clear/清理垃圾}"
-mode=$(sed -n 's/^[[:space:]]*engine_lists[[:space:]]*=[[:space:]]*//p' "$CONFIG_DIR/配置.conf" 2>/dev/null | tail -n1 | tr -d ' \r\t')
-if [ "$mode" = "false" ] && [ -x "$MODDIR/bin/MTClear.legacy" ]; then
-    exec "$MODDIR/bin/MTClear.legacy" "$@"
-fi
-AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/autopurge_ctl.sh" mt_list_engine >/dev/null 2>&1
-exit $?
+# AutoPurge Pro MT 名单入口（v5.3.0：全部由原生引擎执行，不再保留旧版无保护回退）
+PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+export PATH
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
+MODDIR="$(dirname -- "$SCRIPT_DIR")"
+[ -n "$MODDIR" ] || exit 1
+[ -x "$MODDIR/bin/autopurge_ctl.sh" ] || exit 1
+
+exec /system/bin/sh "$MODDIR/bin/autopurge_ctl.sh" mt_list_engine "$@"

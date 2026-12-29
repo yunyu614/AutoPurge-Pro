@@ -7,12 +7,17 @@
 # - 清理任务通过状态文件 + PID 文件后台执行，支持重复触发保护；
 # - run_cleanup 使用目录锁避免 cron 与手动清理并发导致的计数竞争。
 
+PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+export PATH
+
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/autopurge_ctl.sh"
 MODDIR="${AUTOPURGE_MODDIR:-$(dirname -- "$SCRIPT_DIR")}"
 [ -d "$MODDIR" ] || MODDIR="/data/adb/modules/Clear_Rubbish"
 [ -d "$MODDIR" ] || MODDIR="/data/adb/ksu/modules/Clear_Rubbish"
 CONFIG_DIR="${AUTOPURGE_CONFIG_DIR:-/data/media/0/Android/Clear/清理垃圾}"
+PRIV_DIR="${AUTOPURGE_PRIV_DIR:-/data/adb/autopurge}"
+QUARANTINE_DIR="${AUTOPURGE_QUARANTINE_DIR:-/data/media/0/.autopurge_quarantine}"
 LIST_DIR="$CONFIG_DIR/名单配置"
 TIMING_DIR="$CONFIG_DIR/自定义定时设置"
 
@@ -24,6 +29,7 @@ MTLIST="$LIST_DIR/MT.conf"
 
 CLEAR_LOG="$CONFIG_DIR/Clear.log"
 HISTORY_LOG="$CONFIG_DIR/History_Files.log"
+TREND_FILE="$CONFIG_DIR/Trend.jsonl"
 FILE_PATHS_CONF="$CONFIG_DIR/FilePaths.conf"
 CAT_STATS="$CONFIG_DIR/CategoryStats.conf"
 CLEAN_SUMMARY="$CONFIG_DIR/Cleanup_summary.json"
@@ -35,8 +41,6 @@ CLEAN_WORKER_LOG="$CONFIG_DIR/Cleanup_worker.log"
 CLEAN_LOCK="$CONFIG_DIR/.cleanup.lock"
 CLEAN_TASK_LOCK="$CONFIG_DIR/.cleanup-task.lock"
 
-export LD_LIBRARY_PATH="$MODDIR/lib:$LD_LIBRARY_PATH"
-
 ENGINE="$MODDIR/engine/autopurge_scan"
 DEEP_RULES="$MODDIR/engine/rules/deep_paths.conf"
 RUN_FREED_BYTES=0
@@ -46,7 +50,7 @@ RUN_BEFORE_LINES=0
 # ---------------------------------------------------------------- 基础工具
 
 json_escape() {
-    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+    printf '%s' "$1" | tr '\r\n\t' '   ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
 get_conf_val() {
@@ -120,6 +124,18 @@ set_conf_val() {
             ;;
         low_storage_percent)
             case "$value" in 0|5|10|15|20|30|40|50) ;; *) return 1 ;; esac
+            ;;
+        data_saver_mode|quarantine_enabled|charge_only_deep)
+            case "$value" in true|false) ;; *) return 1 ;; esac
+            ;;
+        quarantine_days)
+            case "$value" in 1|3|7|14|30) ;; *) return 1 ;; esac
+            ;;
+        min_battery_percent)
+            case "$value" in 0|10|15|20|30|40|50) ;; *) return 1 ;; esac
+            ;;
+        max_temp_c)
+            case "$value" in 0|38|40|42|45|48) ;; *) return 1 ;; esac
             ;;
         *) return 1 ;;
     esac
@@ -376,8 +392,8 @@ sanitize_rule_file() {
     local file="$1" judge="$2" tag="$3" tmp line trimmed removed=0 kept=""
     [ -f "$file" ] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
-        trimmed="${line#"${line%%[![:space:]]*}"}"
-        trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+        # 兼容 Android mksh：不能在参数展开中使用 [[:space:]]
+        trimmed=$(printf '%s' "$line" | tr -d '\r' | sed -e 's/^[ 	]*//' -e 's/[ 	]*$//')
         RULE_REASON=""
         if "$judge" "$trimmed"; then
             removed=1
@@ -757,14 +773,26 @@ cat_stats_json() {
 
 engine_runclean() {
     # $1=apply 时真正清理，否则只统计可清理的大小；$2=auto 表示来自定时任务。
-    local flag="" tiers rc
+    local flag="" tiers rc ds_flag="" ds_sw charge_sw bat_status
     [ "$1" = "apply" ] && flag="--apply"
     if [ ! -x "$ENGINE" ]; then
         echo '{"ok":false,"error":"engine_missing"}'
         return 1
     fi
     tiers=$(engine_tiers "${2:-}")
-    "$ENGINE" runclean $flag --tier "$tiers" --deep-rules "$DEEP_RULES" \
+    ds_sw=$(get_conf_val "data_saver_mode" "$MAIN_CONF" "false")
+    [ "$ds_sw" = "true" ] && ds_flag="--data-saver"
+    if [ "${2:-}" = "auto" ] && [ "$tiers" = "basic,deep" ]; then
+        charge_sw=$(get_conf_val "charge_only_deep" "$MAIN_CONF" "false")
+        if [ "$charge_sw" = "true" ] && [ -r /sys/class/power_supply/battery/status ]; then
+            bat_status=$(cat /sys/class/power_supply/battery/status 2>/dev/null | tr -d ' \r\n')
+            case "$bat_status" in
+                Charging|Full) ;;
+                *) tiers="basic" ;;
+            esac
+        fi
+    fi
+    "$ENGINE" runclean $flag $ds_flag --tier "$tiers" --deep-rules "$DEEP_RULES" \
         --rules "$MODDIR/engine/rules/system_paths.conf" --whitelist "$WHITELIST"
     rc=$?
     if [ "$1" = "apply" ] && [ $rc -eq 0 ] && [ "$tiers" = "basic,deep" ]; then
@@ -792,6 +820,11 @@ sync_module_status() {
     dirs=$(counter_get "目录")
     files=$(counter_get "文件")
     last_time=$(stats_time_field "等待首次清理")
+    case "$last_time" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*|等待首次清理|尚未执行|已重置) ;;
+        *) last_time="等待首次清理" ;;
+    esac
+    last_time=$(printf '%s' "$last_time" | tr -d '\r\n\\')
     status_tag="🟢运行中"
     [ "$master" = "false" ] && status_tag="⏸️已暂停"
     desc="[$status_tag] 累计清理: ${files}个文件 / ${dirs}个目录 | 上次清理: ${last_time} | 作者: liancan"
@@ -800,10 +833,11 @@ sync_module_status() {
         KSU_MODULE=Clear_Rubbish "$ksud" module config set override.description "$desc" >/dev/null 2>&1
         return 0
     fi
-    # 不是 KernelSU 时沿用旧办法：改写 module.prop 里的说明
+    # 不是 KernelSU 时沿用旧办法：通过 ENVIRON 传递避免 awk -v 解释转义序列
     local prop="$MODDIR/module.prop"
     [ -f "$prop" ] || return 0
-    awk -v d="$desc" '
+    AP_DESC="$desc" awk '
+        BEGIN { d = ENVIRON["AP_DESC"] }
         /^description=/ { if (!done) print "description=" d; done = 1; next }
         { print }
         END { if (!done) print "description=" d }
@@ -914,7 +948,7 @@ acquire_clean_lock() {
     owner=$(cat "$CLEAN_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
     # 空锁目录可能正处于初始化窗口；必须保守拒绝回收。
     case "$owner" in ''|*[!0-9]*) return 1 ;; esac
-    if reclaim_stale_task_lock "$CLEAN_LOCK" "clean"; then
+    if reclaim_stale_task_lock "$CLEAN_LOCK" "autopurge_ctl.sh"; then
         if mkdir "$CLEAN_LOCK" 2>/dev/null; then
             write_clean_lock_owner || {
                 rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" "$CLEAN_LOCK/owner.tmp.$$" 2>/dev/null
@@ -955,49 +989,34 @@ do_cleanup() {
         fi
     fi
 
-    local blacklist_sw mt_sw engine_lists_sw
+    local blacklist_sw mt_sw log_sw q_days
     blacklist_sw=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
     mt_sw=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
-    engine_lists_sw=$(get_conf_val "engine_lists" "$MAIN_CONF" "true")
+    log_sw=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
+    q_days=$(get_conf_val "quarantine_days" "$MAIN_CONF" "3")
+    case "$q_days" in ''|*[!0-9]*) q_days=3 ;; esac
 
     local before_dirs before_files before_avail
     before_dirs=$(counter_get "目录")
     before_files=$(counter_get "文件")
-    before_avail=$(df -k /data 2>/dev/null | tail -n1 | awk '{print $4}')
+    before_avail=$(df -Pk /data 2>/dev/null | awk 'NR==2{print $4}')
     case "$before_avail" in ''|*[!0-9]*) before_avail=0 ;; esac
 
     local result
     RUN_FREED_BYTES=0
     RUN_REMOVED=0
 
-    chmod 755 "$ENGINE" "$MODDIR/bin/TimingClear" "$MODDIR/bin/MTClear" 2>/dev/null
+    chmod 755 "$ENGINE" "$MODDIR/bin/MTClear" 2>/dev/null
 
     if [ "$mode" = "mt" ]; then
-        if [ "$engine_lists_sw" = "true" ]; then
-            result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
-        else
-            local mt_out
-            mt_out=$("$MODDIR/bin/MTClear" 2>&1)
-            log_mt_output "$mt_out" 1
-        fi
+        result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
     else
-        if [ "$engine_lists_sw" = "true" ]; then
-            # 名单交给引擎执行：先逐条过保护规则，再删除，并按类别记录结果。
-            if [ "$blacklist_sw" = "true" ]; then
-                result=$(engine_lists apply blacklist) && engine_accumulate "$result" "黑名单"
-            fi
-            if [ "$mode" = "manual" ] || [ "$mt_sw" = "true" ]; then
-                result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
-            fi
-        else
-            [ "$blacklist_sw" = "true" ] && [ -x "$MODDIR/bin/TimingClear" ] && "$MODDIR/bin/TimingClear" >/dev/null 2>&1
-            if [ "$mode" = "manual" ] || [ "$mt_sw" = "true" ]; then
-                if [ -x "$MODDIR/bin/MTClear" ]; then
-                    local mt_out_all
-                    mt_out_all=$("$MODDIR/bin/MTClear" 2>&1)
-                    log_mt_output "$mt_out_all" 0
-                fi
-            fi
+        # v5.3.0：黑名单与 MT 名单全部由原生引擎逐条过保护规则后执行
+        if [ "$blacklist_sw" = "true" ]; then
+            result=$(engine_lists apply blacklist) && engine_accumulate "$result" "黑名单"
+        fi
+        if [ "$mode" = "manual" ] || [ "$mt_sw" = "true" ]; then
+            result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
         fi
         # 应用缓存、系统垃圾和深度规则库由引擎一并处理
         if [ "$mode" = "auto" ]; then
@@ -1005,8 +1024,25 @@ do_cleanup() {
         else
             result=$(engine_runclean apply) && engine_accumulate "$result" "引擎清理"
         fi
-        printf '%s\n' "$result" > "$CLEAN_SUMMARY" 2>/dev/null
+        [ ! -L "$CLEAN_SUMMARY" ] && printf '%s\n' "$result" > "$CLEAN_SUMMARY" 2>/dev/null
     fi
+
+    # 自动清理过期隔离区条目
+    if [ -x "$ENGINE" ] && [ -d "$QUARANTINE_DIR" ]; then
+        "$ENGINE" quarantine purge --dir "$QUARANTINE_DIR" --days "$q_days" >/dev/null 2>&1
+    fi
+
+    # 原生安全日志轮转（替代旧版 578 KB LogClear）
+    if [ "$log_sw" = "true" ] && [ -x "$ENGINE" ]; then
+        local log_mb
+        log_mb=$(get_conf_val "log_purge_size" "$MAIN_CONF" "5MB" | tr -dc '0-9')
+        case "$log_mb" in ''|0) log_mb=5 ;; esac
+        "$ENGINE" rotate-log "$CLEAR_LOG" --max-mb "$log_mb" >/dev/null 2>&1
+        "$ENGINE" rotate-log "$HISTORY_LOG" --max-mb "$log_mb" >/dev/null 2>&1
+    fi
+
+    # 记录空间趋势快照（供首页 7/30 天折线图使用）
+    record_trend_snapshot
 
     clean_apk_packages
     clean_module_residues
@@ -1198,54 +1234,32 @@ wait_daemon() {
 
 apply_services() {
     init_env
-    local master timed mt logc
+    local master timed screenoff lowpct
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
-    mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
-    logc=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
+    screenoff=$(get_conf_val "screen_off_cleaning" "$MAIN_CONF" "true")
+    lowpct=$(get_conf_val "low_storage_percent" "$MAIN_CONF" "10")
+    case "$lowpct" in ''|*[!0-9]*) lowpct=0 ;; esac
 
     if [ "$master" = "false" ]; then
-        AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
-        pkill -f "$MODDIR/bin/MainControl" 2>/dev/null
-        pkill -f "$MODDIR/bin/SmartClear" 2>/dev/null
-        pkill -f "$MODDIR/bin/LogClear" 2>/dev/null
-        AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
-        chmod 644 "$MODDIR/bin/TimingClear" 2>/dev/null
+        AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
+        AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
     else
-        if [ -x "$MODDIR/bin/MainControl" ] && ! pgrep -f "$MODDIR/bin/MainControl" >/dev/null 2>&1; then
-            /system/bin/sh "$MODDIR/Service_Config/Service_Main"
-        fi
         if [ "$timed" = "true" ]; then
-            chmod 755 "$MODDIR/bin/TimingClear" 2>/dev/null
-            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" >/dev/null 2>&1
         else
-            chmod 644 "$MODDIR/bin/TimingClear" 2>/dev/null
-            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
         fi
-        if [ "$mt" = "true" ]; then
-            if [ -x "$MODDIR/bin/SmartClear" ] && ! wait_daemon "$MODDIR/bin/SmartClear"; then
-                /system/bin/sh "$MODDIR/Service_Config/Service_Smart"
+        # 熄屏清理或低空间清理任一开启即启动轻量守护进程（两者解耦）
+        if { [ "$screenoff" != "false" ] || [ "$lowpct" -gt 0 ]; } && [ -f "$MODDIR/bin/auto_trigger.sh" ]; then
+            if ! AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '^{"running":true,'; then
+                (trap '' HUP; AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" exec /system/bin/sh "$MODDIR/bin/auto_trigger.sh" run </dev/null >/dev/null 2>&1) &
             fi
         else
-            pkill -f "$MODDIR/bin/SmartClear" 2>/dev/null
-        fi
-        if [ "$logc" = "true" ]; then
-            if [ -x "$MODDIR/bin/LogClear" ] && ! wait_daemon "$MODDIR/bin/LogClear"; then
-                /system/bin/sh "$MODDIR/Service_Config/Service_Log"
-            fi
-        else
-            pkill -f "$MODDIR/bin/LogClear" 2>/dev/null
-        fi
-        # 熄屏和空间不足触发的清理由一个每分钟醒一次的轻量守护负责
-        if [ "$(get_conf_val screen_off_cleaning "$MAIN_CONF" "true")" = "true" ] && [ -f "$MODDIR/bin/auto_trigger.sh" ]; then
-            if ! AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '"running":true'; then
-                AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" run </dev/null >/dev/null 2>&1 &
-            fi
-        else
-            AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
         fi
     fi
-    sync_module_prop
+    sync_module_status
     echo '{"status":"ok"}'
 }
 
@@ -1347,20 +1361,29 @@ crond_running() {
 
 get_status_json() {
     init_env
-    local master timed mt logc logsize modres blacklistc apk deepc englists
+    local master timed mt logc logsize modres blacklistc apk deepc screenoff lowpct
+    local datasaver qenabled qdays minbat chargedep maxtemp
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
     mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
     logc=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
-    logsize=$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")
-    modres=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")
+    logsize=$(get_conf_val "log_purge_size" "$MAIN_CONF" "5M")
+    modres=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "true")
     blacklistc=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
     apk=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "true")
     deepc=$(get_conf_val "deep_cleaning" "$MAIN_CONF" "true")
     screenoff=$(get_conf_val "screen_off_cleaning" "$MAIN_CONF" "true")
     lowpct=$(get_conf_val "low_storage_percent" "$MAIN_CONF" "10")
     case "$lowpct" in 0|5|10|15|20|30|40|50) ;; *) lowpct=10 ;; esac
-    englists=$(get_conf_val "engine_lists" "$MAIN_CONF" "true")
+    datasaver=$(get_conf_val "data_saver_mode" "$MAIN_CONF" "false")
+    qenabled=$(get_conf_val "quarantine_enabled" "$MAIN_CONF" "true")
+    qdays=$(get_conf_val "quarantine_days" "$MAIN_CONF" "3")
+    case "$qdays" in 1|3|7|14|30) ;; *) qdays=3 ;; esac
+    minbat=$(get_conf_val "min_battery_percent" "$MAIN_CONF" "20")
+    case "$minbat" in 0|10|15|20|30|40|50) ;; *) minbat=20 ;; esac
+    chargedep=$(get_conf_val "charge_only_deep" "$MAIN_CONF" "false")
+    maxtemp=$(get_conf_val "max_temp_c" "$MAIN_CONF" "42")
+    case "$maxtemp" in 0|38|40|42|45|48) ;; *) maxtemp=42 ;; esac
 
     # 布尔值规范化，保证 JSON 合法
     norm_bool() { case "$1" in true) echo true ;; false) echo false ;; *) echo "$2" ;; esac }
@@ -1368,20 +1391,22 @@ get_status_json() {
     timed=$(norm_bool "$timed" true)
     mt=$(norm_bool "$mt" true)
     logc=$(norm_bool "$logc" true)
-    modres=$(norm_bool "$modres" false)
+    modres=$(norm_bool "$modres" true)
     blacklistc=$(norm_bool "$blacklistc" true)
     apk=$(norm_bool "$apk" true)
     deepc=$(norm_bool "$deepc" true)
     screenoff=$(norm_bool "$screenoff" true)
-    englists=$(norm_bool "$englists" true)
-    case "$logsize" in 512K|1M|2M|5M|10M) ;; *) logsize=2M ;; esac
+    datasaver=$(norm_bool "$datasaver" false)
+    qenabled=$(norm_bool "$qenabled" true)
+    chargedep=$(norm_bool "$chargedep" false)
+    case "$logsize" in 512K|1M|2M|5M|10M) ;; 5MB) logsize=5M ;; 2MB) logsize=2M ;; 10MB) logsize=10M ;; *) logsize=5M ;; esac
 
     local t1 m1 w1 t2 m2 w2
     t1=$(get_conf_val "Set_Time1" "$TIMING_CONF" "0")
     m1=$(get_conf_val "Set_minute1" "$TIMING_CONF" "00")
     w1=$(get_conf_val "Set_weekday1" "$TIMING_CONF" "*")
-    t2=$(get_conf_val "Set_Time2" "$TIMING_CONF" "12")
-    m2=$(get_conf_val "Set_minute2" "$TIMING_CONF" "00")
+    t2=$(get_conf_val "Set_Time2" "$TIMING_CONF" "")
+    m2=$(get_conf_val "Set_minute2" "$TIMING_CONF" "")
     w2=$(get_conf_val "Set_weekday2" "$TIMING_CONF" "*")
 
     # 配置值进入 JSON 前统一做白名单校验，避免手工配置破坏 JSON。
@@ -1389,12 +1414,18 @@ get_status_json() {
     [ "$t1" -le 23 ] 2>/dev/null || t1=0
     case "$m1" in ''|*[!0-9]*) m1=0 ;; esac
     [ "$m1" -le 59 ] 2>/dev/null || m1=0
-    case "$w1" in 1|2|3|4|5|6|7|'*') ;; *) w1='*' ;; esac
-    case "$t2" in ''|*[!0-9]*) t2=12 ;; esac
-    [ "$t2" -le 23 ] 2>/dev/null || t2=12
-    case "$m2" in ''|*[!0-9]*) m2=0 ;; esac
-    [ "$m2" -le 59 ] 2>/dev/null || m2=0
-    case "$w2" in 1|2|3|4|5|6|7|'*') ;; *) w2='*' ;; esac
+    case "$w1" in *[!0-9,-*]*|'') w1='*' ;; esac
+    if [ -n "$t2" ]; then
+        case "$t2" in *[!0-9]*) t2="" ;; esac
+        [ -n "$t2" ] && [ "$t2" -le 23 ] 2>/dev/null || t2=""
+    fi
+    if [ -n "$t2" ]; then
+        case "$m2" in ''|*[!0-9]*) m2=0 ;; esac
+        [ "$m2" -le 59 ] 2>/dev/null || m2=0
+    else
+        m2=""
+    fi
+    case "$w2" in *[!0-9,-*]*|'') w2='*' ;; esac
 
     local dirs files
     dirs=$(counter_get "目录")
@@ -1427,7 +1458,7 @@ get_status_json() {
 
     trigger_last=$(cat "$CONFIG_DIR/Last_auto_clean" 2>/dev/null | tr -d ' \r\n')
     case "$trigger_last" in ''|*[!0-9]*) trigger_last=0 ;; esac
-    if [ -f "$MODDIR/auto_trigger.pid" ] && kill -0 "$(cat "$MODDIR/auto_trigger.pid" 2>/dev/null)" 2>/dev/null; then
+    if AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '^{"running":true,'; then
         trigger_running=true
     else
         trigger_running=false
@@ -1448,7 +1479,7 @@ get_status_json() {
     esac
 
     local disk_info disk_total_kb disk_used_kb disk_avail_kb
-    disk_info=$(df -k /data 2>/dev/null | tail -n1)
+    disk_info=$(df -Pk /data 2>/dev/null | awk 'NR==2{print}')
     disk_total_kb=$(printf '%s\n' "$disk_info" | awk '{print $2}')
     disk_used_kb=$(printf '%s\n' "$disk_info" | awk '{print $3}')
     disk_avail_kb=$(printf '%s\n' "$disk_info" | awk '{print $4}')
@@ -1479,9 +1510,15 @@ get_status_json() {
     "blacklist_cleaning": $blacklistc,
     "apk_cleaning": $apk,
     "deep_cleaning": $deepc,
-    "engine_lists": $englists,
+    "engine_lists": true,
     "screen_off_cleaning": $screenoff,
-    "low_storage_percent": "$lowpct"
+    "low_storage_percent": "$lowpct",
+    "data_saver_mode": $datasaver,
+    "quarantine_enabled": $qenabled,
+    "quarantine_days": "$qdays",
+    "min_battery_percent": "$minbat",
+    "charge_only_deep": $chargedep,
+    "max_temp_c": "$maxtemp"
   },
   "schedule": {
     "mode": "$s_mode",
@@ -1655,7 +1692,7 @@ cleanup_status() {
     fi
     local summary="null"
     if [ -s "$CLEAN_SUMMARY" ] && [ ! -L "$CLEAN_SUMMARY" ]; then
-        summary=$(head -c 20000 "$CLEAN_SUMMARY" 2>/dev/null | tr -d '\r\n')
+        summary=$(dd if="$CLEAN_SUMMARY" bs=20000 count=1 2>/dev/null | tr -d '\r\n')
         case "$summary" in '{'*'}') ;; *) summary="null" ;; esac
     fi
     case "$state" in
@@ -1713,7 +1750,9 @@ EOF_RST
         echo '{"status":"error","message":"stats replace failed"}'
         return 1
     }
-    sync_module_prop
+    [ ! -L "$CAT_STATS" ] && : > "$CAT_STATS" 2>/dev/null
+    [ ! -L "$CLEAN_SUMMARY" ] && rm -f "$CLEAN_SUMMARY" 2>/dev/null
+    sync_module_status
     echo '{"status":"ok"}'
     release_clean_lock
     trap - EXIT HUP INT TERM
@@ -1727,9 +1766,12 @@ clear_logs_cmd() {
     fi
     trap 'release_clean_lock' EXIT
     trap 'release_clean_lock; exit 130' HUP INT TERM
-    : > "$CLEAR_LOG"
-    : > "$HISTORY_LOG"
+    [ ! -L "$CLEAR_LOG" ] && : > "$CLEAR_LOG"
+    [ ! -L "$HISTORY_LOG" ] && : > "$HISTORY_LOG"
     rm -f "$CLEAR_LOG.1" "$HISTORY_LOG.1"
+    [ ! -L "$MODDIR/interval.log" ] && : > "$MODDIR/interval.log" 2>/dev/null
+    [ ! -L "$MODDIR/cron.log" ] && : > "$MODDIR/cron.log" 2>/dev/null
+    [ ! -L "$MODDIR/auto_trigger.log" ] && : > "$MODDIR/auto_trigger.log" 2>/dev/null
     echo '{"status":"ok"}'
     release_clean_lock
     trap - EXIT HUP INT TERM
@@ -1822,10 +1864,14 @@ scan_cmd() {
             ;;
         lists)
             # 预演黑名单和 MT 名单：列出会删除什么、多大，以及被保护规则拦下的条目
-            if [ -f "$MTLIST" ]; then
+            if [ -f "$BLACKLIST" ] && [ -f "$MTLIST" ]; then
                 "$eng" lists --list "$BLACKLIST" --category blacklist --list "$MTLIST" --category mtlist --whitelist "$WHITELIST" --limit 300
-            else
+            elif [ -f "$BLACKLIST" ]; then
                 "$eng" lists --list "$BLACKLIST" --category blacklist --whitelist "$WHITELIST" --limit 300
+            elif [ -f "$MTLIST" ]; then
+                "$eng" lists --list "$MTLIST" --category mtlist --whitelist "$WHITELIST" --limit 300
+            else
+                echo '{"ok":true,"dry_run":true,"total_size":0,"freed_size":0,"removed":0,"failed":0,"blocked":0,"items":[],"categories":[]}'
             fi
             ;;
         dir)
@@ -1866,17 +1912,286 @@ clean_scan() {
 
     trap 'release_clean_lock' EXIT
     trap 'release_clean_lock; exit 130' HUP INT TERM
-    local apply_flag="" rc tiers="${3:-basic}"
+    local apply_flag="" ds_flag="" rc tiers="${3:-basic}"
     [ "$mode" = "apply" ] && apply_flag="--apply"
+    [ "$(get_conf_val data_saver_mode "$MAIN_CONF" "false")" = "true" ] && ds_flag="--data-saver"
     case "$tiers" in basic|deep|special|basic,deep) ;; *) tiers=basic ;; esac
-    "$eng" clean $apply_flag --tier "$tiers" --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
+    "$eng" clean $apply_flag $ds_flag --tier "$tiers" \
+        --rules "$MODDIR/engine/rules/system_paths.conf" \
+        --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
     rc=$?
     release_clean_lock
     trap - EXIT HUP INT TERM
     return "$rc"
 }
 
+# ---------------------------------------------------------------- v5.3.0 新增命令
+
+record_trend_snapshot() {
+    local ts disk total_kb used_kb avail_kb tmp
+    [ ! -L "$TREND_FILE" ] || return 0
+    ts=$(date +%s 2>/dev/null)
+    case "$ts" in ''|*[!0-9]*) return 0 ;; esac
+    disk=$(df -Pk /data 2>/dev/null | awk 'NR==2{print $2,$3,$4}')
+    total_kb=$(printf '%s' "$disk" | awk '{print $1}')
+    used_kb=$(printf '%s' "$disk" | awk '{print $2}')
+    avail_kb=$(printf '%s' "$disk" | awk '{print $3}')
+    case "$total_kb" in ''|*[!0-9]*) return 0 ;; esac
+    printf '{"ts":%s,"total_kb":%s,"used_kb":%s,"avail_kb":%s,"freed_bytes":%s}\n' \
+        "$ts" "$total_kb" "${used_kb:-0}" "${avail_kb:-0}" "${RUN_FREED_BYTES:-0}" >> "$TREND_FILE" 2>/dev/null
+    tmp="$TREND_FILE.tmp.$$"
+    tail -n 60 "$TREND_FILE" > "$tmp" 2>/dev/null && mv -f "$tmp" "$TREND_FILE" || rm -f "$tmp"
+}
+
+trend_cmd() {
+    init_env
+    printf '{"ok":true,"items":['
+    if [ -f "$TREND_FILE" ] && [ ! -L "$TREND_FILE" ]; then
+        local first=1 line
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in '{'*'}') ;; *) continue ;; esac
+            [ "$first" -eq 1 ] || printf ','
+            first=0
+            printf '%s' "$line"
+        done < "$TREND_FILE"
+    fi
+    printf ']}\n'
+}
+
+save_rule_cmd() {
+    # $2=blacklist|whitelist|mtlist，从 stdin 读取 base64 编码内容，原子写入
+    init_env
+    local target="" tmp
+    case "${2:-}" in
+        blacklist) target="$BLACKLIST" ;;
+        whitelist) target="$WHITELIST" ;;
+        mtlist)    target="$MTLIST" ;;
+        *) echo '{"ok":false,"error":"invalid_list_type"}'; return 2 ;;
+    esac
+    [ ! -L "$CONFIG_DIR" ] && [ ! -L "$LIST_DIR" ] && [ ! -L "$target" ] || {
+        echo '{"ok":false,"error":"symlink_rejected"}'; return 1
+    }
+    mkdir -p "$LIST_DIR" 2>/dev/null
+    tmp="$target.tmp.$$"
+    if ! base64 -d > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        echo '{"ok":false,"error":"decode_failed"}'
+        return 1
+    fi
+    chmod 644 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$target" || { rm -f "$tmp"; echo '{"ok":false,"error":"replace_failed"}'; return 1; }
+    echo '{"ok":true}'
+}
+
+add_whitelist_cmd() {
+    # $2=包名或绝对路径：一键加白
+    init_env
+    local item="${2:-}"
+    [ -n "$item" ] || { echo '{"ok":false,"error":"empty_item"}'; return 2; }
+    case "$item" in
+        *'"'*|*"'"*|*'$'*|*'`'*|*'|'*|*';'*|*..*)
+            echo '{"ok":false,"error":"invalid_chars"}'; return 2 ;;
+    esac
+    if printf '%s' "$item" | grep -q '[[:cntrl:]]' 2>/dev/null; then
+        echo '{"ok":false,"error":"invalid_chars"}'; return 2
+    fi
+    [ ! -L "$WHITELIST" ] || { echo '{"ok":false,"error":"symlink_rejected"}'; return 1; }
+    mkdir -p "$LIST_DIR" 2>/dev/null
+    touch "$WHITELIST" 2>/dev/null
+    if grep -Fxq "$item" "$WHITELIST" 2>/dev/null; then
+        echo '{"ok":true,"added":false,"already":true}'
+        return 0
+    fi
+    printf '%s\n' "$item" >> "$WHITELIST" && echo '{"ok":true,"added":true}' || echo '{"ok":false,"error":"write_failed"}'
+}
+
+save_schedule_cmd() {
+    # save_schedule daily <h1> <m1> [h2] [m2] [w1] [w2]
+    # save_schedule interval <n> <minute|hour|day>
+    init_env
+    local mode="${2:-daily}" tmp="$TIMING_CONF.tmp.$$"
+    [ ! -L "$TIMING_DIR" ] && [ ! -L "$TIMING_CONF" ] || { echo '{"ok":false,"error":"symlink_rejected"}'; return 1; }
+    mkdir -p "$TIMING_DIR" 2>/dev/null
+    if [ "$mode" = "interval" ]; then
+        local iv="${3:-6}" unit="${4:-hour}"
+        case "$iv" in ''|*[!0-9]*) echo '{"ok":false,"error":"invalid_interval"}'; return 2 ;; esac
+        case "$unit" in minute|hour|day) ;; *) echo '{"ok":false,"error":"invalid_unit"}'; return 2 ;; esac
+        cat > "$tmp" <<EOF_SCH_IV
+# AutoPurge Pro 定时设置
+Set_Mode=interval
+Set_Interval=$iv
+Set_Interval_Unit=$unit
+EOF_SCH_IV
+    else
+        local h1="${3:-0}" m1="${4:-0}" h2="${5:-}" m2="${6:-}" w1="${7:-*}" w2="${8:-*}"
+        case "$h1" in ''|*[!0-9]*) h1=0 ;; esac
+        case "$m1" in ''|*[!0-9]*) m1=0 ;; esac
+        [ "$h1" -le 23 ] 2>/dev/null || h1=0
+        [ "$m1" -le 59 ] 2>/dev/null || m1=0
+        case "$w1" in *[!0-9,-*]*|'') w1='*' ;; esac
+        case "$w2" in *[!0-9,-*]*|'') w2='*' ;; esac
+        {
+            echo "# AutoPurge Pro 定时设置"
+            echo "Set_Mode=daily"
+            echo "Set_Time1=$h1"
+            printf 'Set_minute1=%02d\n' "$m1"
+            echo "Set_weekday1=$w1"
+            if [ -n "$h2" ]; then
+                case "$h2" in *[!0-9]*) h2="" ;; esac
+                if [ -n "$h2" ] && [ "$h2" -le 23 ] 2>/dev/null; then
+                    case "$m2" in ''|*[!0-9]*) m2=0 ;; esac
+                    [ "$m2" -le 59 ] 2>/dev/null || m2=0
+                    echo "Set_Time2=$h2"
+                    printf 'Set_minute2=%02d\n' "$m2"
+                    echo "Set_weekday2=$w2"
+                fi
+            fi
+        } > "$tmp"
+    fi
+    chmod 644 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$TIMING_CONF" || { rm -f "$tmp"; echo '{"ok":false,"error":"replace_failed"}'; return 1; }
+    apply_schedule_cmd
+}
+
+logs_cmd() {
+    init_env
+    local cat="${2:-clean}" file=""
+    case "$cat" in
+        clean)    file="$CLEAR_LOG" ;;
+        history)  file="$HISTORY_LOG" ;;
+        interval)
+            if [ -s "$MODDIR/interval.log" ]; then file="$MODDIR/interval.log"
+            elif [ -s "$MODDIR/auto_trigger.log" ]; then file="$MODDIR/auto_trigger.log"
+            else file="$MODDIR/cron.log"; fi
+            ;;
+        trigger)  file="$MODDIR/auto_trigger.log" ;;
+        *)        file="$CLEAR_LOG" ;;
+    esac
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+        tail -n 160 "$file" 2>/dev/null
+    fi
+}
+
+quarantine_cmd() {
+    init_env
+    local action="${2:-list}" arg="${3:-}" tier="${4:-special}"
+    [ -x "$ENGINE" ] || { echo '{"ok":false,"error":"engine_missing"}'; return 1; }
+    case "$action" in
+        list)
+            "$ENGINE" quarantine list --dir "$QUARANTINE_DIR"
+            ;;
+        move)
+            case "$tier" in basic|deep|special|basic,deep) ;; *) tier="special" ;; esac
+            "$ENGINE" quarantine move --dir "$QUARANTINE_DIR" --tier "$tier" \
+                --rules "$MODDIR/engine/rules/system_paths.conf" \
+                --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
+            ;;
+        restore)
+            [ -n "$arg" ] || { echo '{"ok":false,"error":"missing_id"}'; return 2; }
+            "$ENGINE" quarantine restore --dir "$QUARANTINE_DIR" "$arg"
+            ;;
+        purge)
+            if [ -n "$arg" ]; then
+                "$ENGINE" quarantine purge --dir "$QUARANTINE_DIR" "$arg"
+            else
+                "$ENGINE" quarantine purge --dir "$QUARANTINE_DIR" --days 0
+            fi
+            ;;
+        *)
+            echo '{"ok":false,"error":"invalid_quarantine_action"}'
+            return 2
+            ;;
+    esac
+}
+
+drill_cmd() {
+    init_env
+    local target="${2:-/data/media/0}" limit="${3:-50}"
+    [ -x "$ENGINE" ] || { echo '{"ok":false,"error":"engine_missing"}'; return 1; }
+    case "$limit" in ''|*[!0-9]*) limit=50 ;; esac
+    "$ENGINE" drill "$target" --limit "$limit"
+}
+
+empty_cmd() {
+    init_env
+    local mode="${2:-scan}" root="${3:-/sdcard}"
+    [ -x "$ENGINE" ] || { echo '{"ok":false,"error":"engine_missing"}'; return 1; }
+    if [ "$mode" = "apply" ]; then
+        "$ENGINE" empty "$root" --apply --whitelist "$WHITELIST"
+    else
+        "$ENGINE" empty "$root" --whitelist "$WHITELIST"
+    fi
+}
+
+test_rule_cmd() {
+    init_env
+    local rule="${2:-}"
+    [ -x "$ENGINE" ] || { echo '{"ok":false,"error":"engine_missing"}'; return 1; }
+    [ -n "$rule" ] || { echo '{"ok":false,"error":"empty_rule"}'; return 2; }
+    "$ENGINE" test-rule "$rule" --whitelist "$WHITELIST"
+}
+
+maint_cmd() {
+    init_env
+    local sub="${2:-diag}"
+    case "$sub" in
+        trim_caches)
+            if command -v cmd >/dev/null 2>&1; then
+                cmd package trim-caches 999999999999 >/dev/null 2>&1 && echo '{"ok":true,"action":"trim_caches"}' || echo '{"ok":false,"error":"trim_failed"}'
+            else
+                pm trim-caches 999999999999 >/dev/null 2>&1 && echo '{"ok":true,"action":"trim_caches"}' || echo '{"ok":false,"error":"trim_failed"}'
+            fi
+            ;;
+        fstrim)
+            if command -v sm >/dev/null 2>&1; then
+                sm fstrim >/dev/null 2>&1 && echo '{"ok":true,"action":"fstrim"}' || echo '{"ok":false,"error":"fstrim_failed"}'
+            elif command -v fstrim >/dev/null 2>&1; then
+                fstrim /data >/dev/null 2>&1 && echo '{"ok":true,"action":"fstrim"}' || echo '{"ok":false,"error":"fstrim_failed"}'
+            else
+                echo '{"ok":false,"error":"fstrim_unavailable"}'
+            fi
+            ;;
+        diag)
+            local ver sdk brand eng_ver
+            ver=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -n1)
+            sdk=$(getprop ro.build.version.sdk 2>/dev/null)
+            brand=$(getprop ro.product.brand 2>/dev/null)
+            eng_ver=$("$ENGINE" version 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+            printf '{"ok":true,"version":"%s","engine":"%s","sdk":"%s","brand":"%s","moddir":"%s"}\n' \
+                "$(json_escape "$ver")" "$(json_escape "$eng_ver")" "$(json_escape "$sdk")" \
+                "$(json_escape "$brand")" "$(json_escape "$MODDIR")"
+            ;;
+        *)
+            echo '{"ok":false,"error":"unknown_maint_action"}'
+            return 2
+            ;;
+    esac
+}
+
+export_config_cmd() {
+    init_env
+    local out="$CONFIG_DIR/AutoPurge_backup_$(date '+%Y%m%d_%H%M%S').conf.bak"
+    [ ! -L "$CONFIG_DIR" ] || { echo '{"ok":false,"error":"symlink_rejected"}'; return 1; }
+    {
+        echo "# AutoPurge Pro 配置备份 $(date '+%Y-%m-%d %H:%M:%S')"
+        echo "=== 配置.conf ==="
+        cat "$MAIN_CONF" 2>/dev/null
+        echo "=== 定时设置.conf ==="
+        cat "$TIMING_CONF" 2>/dev/null
+        echo "=== 白名单.conf ==="
+        cat "$WHITELIST" 2>/dev/null
+        echo "=== 黑名单.conf ==="
+        cat "$BLACKLIST" 2>/dev/null
+        echo "=== MT.conf ==="
+        cat "$MTLIST" 2>/dev/null
+    } > "$out" 2>/dev/null && printf '{"ok":true,"path":"%s"}\n' "$(json_escape "$out")" || echo '{"ok":false,"error":"export_failed"}'
+}
+
 case "$1" in
+    init)
+        init_env
+        echo '{"status":"ok"}'
+        ;;
     status)
         get_status_json
         ;;
@@ -1899,6 +2214,39 @@ case "$1" in
         ;;
     apply_schedule)
         apply_schedule_cmd
+        ;;
+    save_schedule)
+        save_schedule_cmd "$@"
+        ;;
+    save_rule)
+        save_rule_cmd "$@"
+        ;;
+    add_whitelist)
+        add_whitelist_cmd "$@"
+        ;;
+    logs)
+        logs_cmd "$@"
+        ;;
+    quarantine)
+        quarantine_cmd "$@"
+        ;;
+    drill)
+        drill_cmd "$@"
+        ;;
+    empty)
+        empty_cmd "$@"
+        ;;
+    test_rule)
+        test_rule_cmd "$@"
+        ;;
+    maint)
+        maint_cmd "$@"
+        ;;
+    trend)
+        trend_cmd
+        ;;
+    export_config)
+        export_config_cmd
         ;;
     mt_list_engine)
         mt_list_engine
@@ -1937,6 +2285,6 @@ case "$1" in
         clear_logs_cmd
         ;;
     *)
-        echo "Usage: $0 {status|scan <apps|cache|system|corpse|brand|dir|storage|deep|lists>|clean_scan [dry|apply] [tier]|clean [auto|manual|mt]|start_clean [mode]|clean_status|run_clean|apply_schedule|set_config|preview_cleanup|apply|version|reset_stats|clear_logs}"
+        echo "Usage: $0 {init|status|scan|clean_scan|clean|start_clean|clean_status|run_clean|apply_schedule|save_schedule|save_rule|add_whitelist|logs|quarantine|drill|empty|test_rule|maint|trend|export_config|set_config|preview_cleanup|apply|version|reset_stats|clear_logs}"
         ;;
 esac

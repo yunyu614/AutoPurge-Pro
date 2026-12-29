@@ -36,7 +36,8 @@ mk "$P/cache/new.bin" abc
 mk "$P/code_cache/x.dex" dex
 mk "$P/files/logs/old.log" oldlog; touch_old "$P/files/logs/old.log"
 mk "$P/files/logs/today.log" todaylog
-mk "$P/files/upgrade/app.apk" apk
+mk "$P/files/upgrade/app.apk" apk; touch_old "$P/files/upgrade/app.apk"
+mk "$P/files/upgrade/today.apk" apk
 mk "$P/files/keep.txt" keep
 mk "$P/files/databases/important.db" db
 mk "$P/files/backup/database_dump.sql" dump
@@ -105,7 +106,7 @@ removed=$(sed -n 's/.*"removed":\([0-9]*\).*/\1/p' "$S/run.json" | head -n1)
 [ -n "$removed" ] && [ "$removed" -gt 0 ] && ok || bad "runclean reported no removed files"
 
 echo "== 3. list execution is guarded"
-printf '%s\n/files/system/keep.txt\n' "$P/files/listcache" "$P/files/databases/important.db" > "$S/list.conf"
+printf '%s\n%s\n/data/system/keep.txt\n' "$P/files/listcache" "$P/files/databases/important.db" > "$S/list.conf"
 "$BIN" lists --list "$S/list.conf" --category blacklist --apply --packages "$S/packages.list" --whitelist "$S/wl.conf" > "$S/lists.json"
 check "listed cache cleaned" gone "$P/files/listcache/x"
 check "listed dir kept" exists "$P/files/listcache"

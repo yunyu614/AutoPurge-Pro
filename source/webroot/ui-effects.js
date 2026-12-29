@@ -1,120 +1,52 @@
-/* AutoPurge Pro 界面动效
- * 只负责观感：标签指示条、首页数字滚动、按压反馈和加载提示。
- * 不参与任何清理逻辑；系统开启“减少动画”时只保留标签指示条。
- */
+/* AutoPurge Pro UI Effects (v5.3.0) */
 (function () {
-  "use strict";
-
   var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var rafMap = new WeakMap();
 
-  /* ---------- 标签指示条：跟随当前标签滑动 ---------- */
-  var tab_bar = document.querySelector(".tab-bar");
-  function syncTabIndicator() {
-    if (!tab_bar) return;
-    var tabs = tab_bar.querySelectorAll(".tab");
-    for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].classList.contains("active")) {
-        tab_bar.style.setProperty("--tab-i", String(i));
-        return;
-      }
-    }
-  }
-  if (tab_bar) {
-    new MutationObserver(syncTabIndicator).observe(tab_bar, { attributes: true, subtree: true, attributeFilter: ["class"] });
-    syncTabIndicator();
+  function parseValue(txt) {
+    var m = String(txt || "").trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*(.*)$/);
+    if (!m) return null;
+    var num = parseFloat(m[1]);
+    if (!isFinite(num)) return null;
+    var dec = (m[1].split(".")[1] || "").length;
+    return { num: num, unit: m[2] || "", dec: dec };
   }
 
-  /* 切换页面后回到顶部，避免沿用在上一页的滚动位置 */
-  if (typeof window.switchPage === "function") {
-    var switch_page = window.switchPage;
-    window.switchPage = function () {
-      var result = switch_page.apply(this, arguments);
-      window.scrollTo(0, 0);
-      return result;
-    };
-  }
-
-  if (reduced) return;
-
-  /* ---------- 首页数字滚动 ---------- */
-  function parseNumber(text) {
-    var match = String(text).replace(/,/g, "").match(/-?\d+(\.\d+)?/);
-    return match ? parseFloat(match[0]) : null;
-  }
-
-  function countUp(el, target) {
-    var to = parseNumber(target);
-    var from = parseNumber(el.getAttribute("data-ap-shown") || "") || 0;
-    if (to === null || from === to) return;
-    var decimals = (target.match(/\d+\.(\d+)/) || ["", ""])[1].length;
-    var useComma = target.indexOf(",") >= 0;
-    var started = performance.now();
-    var duration = 900;
-    el.setAttribute("data-ap-animating", "1");
-    function frame(now) {
-      var p = Math.min(1, (now - started) / duration);
+  function animateMetric(el, prevText, nextText) {
+    if (reduced) return;
+    var a = parseValue(prevText);
+    var b = parseValue(nextText);
+    if (!a || !b || a.unit !== b.unit || a.num === b.num) return;
+    var oldRaf = rafMap.get(el);
+    if (oldRaf) cancelAnimationFrame(oldRaf);
+    var start = performance.now();
+    var dur = 360;
+    function step(now) {
+      var p = Math.min(1, (now - start) / dur);
       var eased = 1 - Math.pow(1 - p, 3);
-      var value = (from + (to - from) * eased).toFixed(decimals);
-      if (useComma) value = Number(value).toLocaleString("en-US");
-      el.textContent = target.replace(/-?[\d,]+(\.\d+)?/, value);
+      var cur = a.num + (b.num - a.num) * eased;
+      el.textContent = cur.toFixed(b.dec) + (b.unit ? " " + b.unit : "");
       if (p < 1) {
-        requestAnimationFrame(frame);
+        rafMap.set(el, requestAnimationFrame(step));
       } else {
-        el.textContent = target;
-        el.removeAttribute("data-ap-animating");
+        el.textContent = nextText;
+        rafMap.delete(el);
       }
     }
-    requestAnimationFrame(frame);
+    rafMap.set(el, requestAnimationFrame(step));
   }
 
-  var metrics = ["ovFiles", "ovDirs", "ovFreed"].map(function (id) { return document.getElementById(id); })
-    .filter(function (el) { return el; });
-  if (metrics.length) {
-    var metricObserver = new MutationObserver(function (records) {
-      records.forEach(function (record) {
-        var el = record.target;
-        var target = el.textContent;
-        if (el.hasAttribute("data-ap-animating") || target === el.getAttribute("data-ap-shown")) return;
-        el.setAttribute("data-ap-shown", target);
-        countUp(el, target);
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll(".metric-value").forEach(function (el) {
+      el.setAttribute("data-ap-shown", el.textContent || "");
+      var obs = new MutationObserver(function () {
+        var next = el.textContent || "";
+        var prev = el.getAttribute("data-ap-shown") || "";
+        if (next === prev) return;
+        el.setAttribute("data-ap-shown", next);
+        animateMetric(el, prev, next);
       });
+      obs.observe(el, { childList: true, characterData: true, subtree: true });
     });
-    metrics.forEach(function (el) {
-      el.setAttribute("data-ap-shown", el.textContent);
-      metricObserver.observe(el, { childList: true });
-    });
-  }
-
-  /* ---------- 按压反馈：波纹 ---------- */
-  document.addEventListener("pointerdown", function (event) {
-    var host = event.target.closest && event.target.closest(".btn, .tab, .seg-btn, .mine-shortcut, .mine-link");
-    if (!host || host.disabled || !event.clientX && !event.clientY) return;
-    var rect = host.getBoundingClientRect();
-    var x = event.clientX - rect.left;
-    var y = event.clientY - rect.top;
-    var size = Math.max(rect.width, rect.height) * 2.2;
-    var ripple = document.createElement("span");
-    ripple.className = "ripple";
-    ripple.style.cssText = "width:" + size + "px;height:" + size + "px;left:" + (x - size / 2) + "px;top:" + (y - size / 2) + "px";
-    host.appendChild(ripple);
-    setTimeout(function () { if (ripple.parentNode) ripple.parentNode.removeChild(ripple); }, 700);
-  }, { passive: true });
-
-  /* ---------- 扫描和统计时的加载提示 ---------- */
-  var loadingWords = ["扫描中", "统计中", "读取中", "加载中", "正在扫描", "正在分析", "正在按", "扫描应用缓存", "扫描系统垃圾", "检查卸载残留"];
-  function markLoading(el) {
-    var text = el.textContent || "";
-    var loading = loadingWords.some(function (word) { return text.indexOf(word) >= 0; });
-    el.classList.toggle("is-loading", loading);
-  }
-  var loadingObserver = new MutationObserver(function (records) {
-    for (var i = 0; i < records.length; i++) {
-      var target = records[i].target;
-      if (target && target.closest && target.closest(".metric-value")) continue; // 数字滚动的逐帧更新不算
-      document.querySelectorAll(".empty, .scan-hint").forEach(markLoading);
-      return;
-    }
   });
-  loadingObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
-  document.querySelectorAll(".empty, .scan-hint").forEach(markLoading);
 })();

@@ -14,10 +14,8 @@ elif [ -n "$ANDROID_NDK_HOME" ]; then
     case "$(uname -s)" in
         Linux) HOST_TAG=linux-x86_64 ;;
         Darwin)
-            case "$(uname -m)" in
-                arm64) HOST_TAG=darwin-arm64 ;;
-                *) HOST_TAG=darwin-x86_64 ;;
-            esac
+            # Android NDK on macOS ships universal binaries under darwin-x86_64.
+            HOST_TAG=darwin-x86_64
             ;;
         *) echo "Unsupported host OS; set CC to an Android NDK clang wrapper." >&2; exit 2 ;;
     esac
@@ -37,14 +35,18 @@ fi
 #   carries an under-aligned PT_TLS segment that Android 17 rejects, and a host
 #   glibc build does not run on Android at all.
 OUTPUT="${OUTPUT:-$SCRIPT_DIR/autopurge_scan}"
-"$COMPILER" -fPIE -pie -O2 -Wall -Wextra -Wl,-z,max-page-size=16384 \
+"$COMPILER" -fPIE -pie -O2 -Wall -Wextra \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -Wformat=2 -Werror=format-security \
+    -Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384 \
     -o "$OUTPUT" "$SCRIPT_DIR/autopurge_scan.c"
 if command -v file >/dev/null 2>&1; then
     file "$OUTPUT"
 fi
-# Refuse host builds: an Android executable is linked by the Bionic linker.
-if grep -q -e 'ld-linux-aarch64' -e 'GLIBC_' "$OUTPUT" 2>/dev/null; then
-    echo "Built binary is not an Android (Bionic) executable: $COMPILER" >&2
+# Positively verify the Android Bionic linker and refuse host builds.
+if ! grep -q '/system/bin/linker64' "$OUTPUT" 2>/dev/null || \
+   grep -q -e 'ld-linux-aarch64' -e 'ld-linux-x86-64' -e 'GLIBC_' "$OUTPUT" 2>/dev/null; then
+    echo "Built binary is not an Android ARM64 (Bionic) executable: $COMPILER" >&2
     exit 2
 fi
 echo "built Android ARM64 scanner: $OUTPUT"

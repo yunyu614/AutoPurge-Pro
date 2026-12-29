@@ -1,8 +1,33 @@
 # AutoPurge Pro 更新记录
 
-当前发布基线：**v5.1.2 · VersionCode 5008 · 模块 ID `Clear_Rubbish`**。
+当前发布基线：**v5.3.0 · VersionCode 5300 · 模块 ID `Clear_Rubbish`**。
 
 本文件同时作为 KernelSU Release 的更新说明来源。实际安装版本以 ZIP 根目录中的 `module.prop` 为准。
+
+## v5.3.0
+
+### 架构瘦身与彻底去黑盒
+
+- 全面移除 7.2 MB 无源码 Termux 预编译二进制（`MainControl`、`SmartClear`、`LogClear`、`TimingClear`、`MTClear.legacy`、`libc++_shared.so`）及旧 `Service_Config` 包装脚本，消除 `DT_RUNPATH` 提权面与 `SmartClear` 高频 `dumpsys` 耗电，模块全开源可复现构建。
+- 黑名单与 MT 名单统一由原生安全引擎执行，日志轮转由引擎 `rotate-log`（`O_NOFOLLOW`）接管。
+
+### 新功能与体验提升
+
+- **可恢复安全隔离区（回收站）**：新增 `quarantine` 引擎子命令与文件页「安全回收站」卡片，支持零拷贝移入隔离区、一键还原到原路径及到期自动彻底清理。
+- **省流模式（`data_saver_mode`）**：新增 `cost=high` 规则标记与 `--data-saver` 开关，一键跳过需要大流量重新拉取的贴图、特效与离线资源缓存。
+- **空文件夹与 0 字节文件清理**：新增 `empty` 引擎子命令与文件页清理卡片，自动避开全部受保护目录。
+- **交互式目录占用钻取 & 空间趋势图**：新增 `drill` 目录逐级下钻与首页近 14 次空间占用趋势 SVG 折线图。
+- **一键加白 & 单条规则实时试跑器**：应用缓存每行新增快捷「加白」按钮；规则页新增「试跑」按钮实时预览规则命中与保护拦截情况。
+- **智能功耗与完整设置面板**：自动触发守护新增最低电量保护（`min_battery_percent`）、仅充电自动深度清理（`charge_only_deep`）、温控避让（`max_temp_c`），并将低空间触发与熄屏开关解耦；设置页补齐间隔/每天定时切换、全部策略下拉与系统维护工具（`trim-caches`、`fstrim`、一键配置备份、环境诊断）。
+- **规则库安全扩充**：新增 B 站、小红书、微博、支付宝、网易云/QQ 音乐试听缓存、京东、拼多多等安全深度规则。
+
+### 关键安全与可靠性修复
+
+- 修复 `deep_paths.conf:121` 错用 `|` 导致 `pkg=com.taobao.taobao` 静默丢失、误删全机 Split APK 的严重漏洞。
+- 修复 `autopurge_scan.c` 中 `lists_load()` `/sdcard` 与 `/storage/emulated/0` 偏移越界读、路径词法规范化不一致导致的保护/白名单绕过、常规文件忽略 `age=N`、`TIER_SPECIAL` 跳过白名单、`size_dir_fd`/`clear_dir_fd` 深度超限 FD 泄漏、`cmd_cache()` 未初始化读与整数溢出、`expand_and_scan()` 通配错误、`cmd_duplicates()` 统计时序错误及 `cmd_appsize()` 预算错误。
+- 修复 `autopurge_ctl.sh` 在 Android `mksh` 下规则净化失效、`awk -v` 注入 `module.prop`、锁抢占与状态竞态；修复 `auto_trigger.sh` `EXIT` trap `kill 0` 误杀进程组；修复 `Timing_Settings.sh` 缺少 `cron.update` 热重载；修复 `update-binary` `umask 000`；收敛默认 `黑名单.conf` 与 `MT.conf`。
+- 修复 WebUI `it.risk` 属性注入并增加 CSP、修复 `STATE.status` 确认框误报、定时日志路径错位、清空第二次定时回弹、规则页签切换竞态及 `ui-effects.js` 动画死代码。
+- 新增 `tests/rules_lint.py` 静态规则门禁，修复 `validate.yml` `$.txt` 假通过测试与 `publish-release.yml` 分支约束。
 
 ## v5.1.2
 

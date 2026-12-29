@@ -28,8 +28,8 @@ jobs:
           started=$SECONDS
           deadline=$((SECONDS + 1800))
           while :; do
-            counts="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100" | jq -r '
-              [.workflow_runs[] | select(.name == "Validate and Build AutoPurge Pro")]
+            counts="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/validate.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&per_page=100" | jq -r '
+              [.workflow_runs[]]
               | [(map(select(.conclusion == "success")) | length),
                  (map(select(.status != "completed")) | length),
                  (map(select(.status == "completed" and .conclusion != "success")) | length)]
@@ -60,8 +60,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100")"
-          run_id="$(printf '%s' "$runs" | jq -r '.workflow_runs[] | select(.name == "Validate and Build AutoPurge Pro" and .conclusion == "success") | .id' | head -n 1)"
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/validate.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&per_page=100")"
+          run_id="$(printf '%s' "$runs" | jq -r '.workflow_runs[] | select(.conclusion == "success") | .id' | head -n 1)"
           test -n "$run_id" || {
             echo "No successful validation/build run exists for tagged commit $GITHUB_SHA" >&2
             exit 1

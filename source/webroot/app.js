@@ -189,9 +189,10 @@ function esc(s) {
 }
 
 function appName(pkg) {
-  if (APP_NAMES[pkg]) return APP_NAMES[pkg];
-  const seg = String(pkg).split(".").filter(Boolean);
-  return seg.length >= 2 ? seg[seg.length - 1] : String(pkg);
+  const key = String(pkg || "");
+  if (Object.prototype.hasOwnProperty.call(APP_NAMES, key)) return APP_NAMES[key];
+  const seg = key.split(".").filter(Boolean);
+  return seg.length >= 2 ? seg[seg.length - 1] : key;
 }
 
 function iconOf(pkg) {
@@ -253,15 +254,18 @@ async function _refreshOverviewInner() {
   document.getElementById("ovLastTime").textContent = st2.last_clean_time || "—";
 
   const s = d.schedule || {};
+  const unitCn = { minute: "分钟", hour: "小时", day: "天" };
+  const t2Str = (s.t2 !== undefined && s.t2 !== "" && s.t2 !== null)
+    ? ` / ${String(s.t2).padStart(2, "0")}:${String(s.m2 ?? 0).padStart(2, "0")}` : "";
   document.getElementById("ovSchedule").textContent = s.mode === "interval"
-    ? `每 ${s.interval || "?"} ${s.interval_unit || ""}`
-    : `每天 ${String(s.t1 ?? 0).padStart(2, "0")}:${String(s.m1 ?? 0).padStart(2, "0")}`;
+    ? `每 ${s.interval || "?"} ${unitCn[s.interval_unit] || s.interval_unit || ""}`
+    : `每天 ${String(s.t1 ?? 0).padStart(2, "0")}:${String(s.m1 ?? 0).padStart(2, "0")}${t2Str}`;
 
   const dm = d.daemons || {};
-  setDot("chipMain", dm.main_control);
-  setDot("chipCron", dm.crond || dm.interval);
-  setDot("chipSmart", dm.smart_clear);
-  setDot("chipLog", dm.log_clear);
+  setDot("chipMain", Bridge.ready);
+  setDot("chipCron", dm.crond || dm.interval || s.scheduler_running);
+  setDot("chipTrigger", dm.auto_trigger);
+  setDot("chipQuarantine", (d.config || {}).quarantine_enabled !== false);
 
   const st = d.storage || {};
   const used = Number(st.used_kb || 0) * 1024;
@@ -287,15 +291,23 @@ async function _refreshOverviewInner() {
   set("swMaster", "master_switch"); set("swBlackClean", "blacklist_cleaning");
   set("swMtClean", "mt_cleaning"); set("swLogClean", "log_cleaning");
   set("swModResidue", "module_residue_cleaning"); set("swApkClean", "apk_cleaning");
-  set("swTimed", "timed_cleaning"); set("swDeep", "deep_cleaning"); set("swEngineLists", "engine_lists");
+  set("swTimed", "timed_cleaning"); set("swDeep", "deep_cleaning");
+  set("swDataSaver", "data_saver_mode"); set("swScreenOff", "screen_off_cleaning");
+  set("swQuarantine", "quarantine_enabled"); set("swChargeDeep", "charge_only_deep");
+  const setSel = (id, k, def) => { const el = document.getElementById(id); if (el) el.value = String(cfg[k] !== undefined ? cfg[k] : def); };
+  setSel("selLowStorage", "low_storage_percent", "10");
+  setSel("selMinBattery", "min_battery_percent", "20");
+  setSel("selMaxTemp", "max_temp_c", "42");
+  setSel("selQuarantineDays", "quarantine_days", "3");
   const on = cfg.master_switch === true;
   const el = document.getElementById("autoState");
   if (el) el.textContent = on ? "全部自动任务已启用" : "已关闭，不会自动清理";
-  const subKeys = ["blacklist_cleaning","mt_cleaning","log_cleaning","module_residue_cleaning","apk_cleaning","timed_cleaning","deep_cleaning","engine_lists"];
+  const subKeys = ["blacklist_cleaning","mt_cleaning","log_cleaning","module_residue_cleaning","apk_cleaning","timed_cleaning","deep_cleaning","data_saver_mode","screen_off_cleaning","quarantine_enabled","charge_only_deep"];
   const enabled = subKeys.filter((k) => cfg[k] === true).length;
   const ts = document.getElementById("taskState");
   if (ts) ts.textContent = `${enabled}/${subKeys.length} 已开`;
   document.getElementById("ovTitle").textContent = on ? "自动清理已开启" : "自动清理已关闭";
+  loadTrendChart();
 }
 
 function setDot(id, on) {
@@ -350,11 +362,21 @@ async function scanCmd(arg, timeoutMs = 90000) {
   return d;
 }
 /* ---------- 安装包发现与手动删除 ---------- */
-function isSelectableApk(path) {
+function isProtectedSharedTop(path) {
   const p = String(path || "");
   const roots = ["/sdcard/", "/storage/emulated/0/", "/data/media/0/"];
-  if (!roots.some((root) => p.startsWith(root)) || p.includes("/../") || p.includes("/..")) return false;
-  if (["/Android", "/DCIM", "/Pictures", "/Movies", "/Documents"].some((part) => p.includes(part))) return false;
+  let rel = null;
+  for (const r of roots) { if (p.startsWith(r)) { rel = p.slice(r.length); break; } }
+  if (!rel) return true;
+  const segs = rel.split("/").filter(Boolean);
+  if (!segs.length || segs.some((s) => s === "." || s === "..")) return true;
+  const top = segs[0].toLowerCase();
+  return ["android", "dcim", "pictures", "movies", "documents", "music", "recordings", "download", "tencent"].includes(top);
+}
+
+function isSelectableApk(path) {
+  const p = String(path || "");
+  if (isProtectedSharedTop(p)) return false;
   return /\.(apk|xapk|apks|apkm)$/i.test(p);
 }
 
@@ -768,8 +790,9 @@ function renderCacheList() {
   const box = document.getElementById("appList");
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
   const match = (x) => !f || String(x.package || "").toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f);
-  /* 行内事件只传序号：序号指向 STATE.cache，包名不拼进脚本字符串。 */
-  const list = STATE.cache.map((it, i) => ({ it, i })).filter((x) => match(x.it));
+  /* 有搜索词时在全量 STATE.cacheAll 中搜索，避免第 51+ 个应用搜不到 */
+  const source = f ? STATE.cacheAll : STATE.cache;
+  const list = source.map((it, i) => ({ it, i })).filter((x) => match(x.it));
 
   document.getElementById("cacheCount").textContent = STATE.cacheTruncated
     ? `不完整 · ${STATE.cacheShown} 项`
@@ -801,6 +824,7 @@ function renderCacheList() {
           ${tags ? `<div class="app-tags">${tags}</div>` : ""}
         </div>
         <div class="app-size ${it.size > 1073741824 ? "big" : ""}">${fmt(it.size)}</div>
+        <button class="btn tiny" title="加入白名单" onclick="quickWhitelistCache(${i})">加白</button>
       </div>`;
   }).join("");
   updateSelSummary();
@@ -862,8 +886,9 @@ function renderSystemList() {
   document.getElementById("btnCleanSystem").disabled = eligibleCount === 0;
   if (!STATE.system.length) { box.innerHTML = '<div class="empty">没有发现系统垃圾</div>'; return; }
   box.innerHTML = STATE.system.map((it) => {
-    const lv = String(it.risk || "L2").toLowerCase();
-    const eligible = it.cleanup_allowed === true || it.manual_confirm_only === true;
+    const rawLv = String(it.risk || "L2").toLowerCase();
+    const lv = /^l[1-4]$/.test(rawLv) ? rawLv : "l2";
+    const eligible = it.cleanup_allowed === true;
     return `
       <div class="app-row ${eligible ? "" : "muted-row"}">
         <div class="app-meta">
@@ -1628,51 +1653,88 @@ async function setConfig(key, val) {
 async function applyServices() {
   const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
   toast(r.errno === 0 ? "服务已启动" : "启动失败");
-  refreshOverview();
+  refreshOverview(true);
+}
+
+async function setSelectConfig(key, val) {
+  const safeKey = String(key || "").replace(/[^a-z_]/g, "");
+  const safeVal = String(val || "").replace(/[^0-9A-Za-z]/g, "");
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${safeKey} ${safeVal}`, 12000);
+  const saved = parseLoose(r.stdout);
+  if (r.errno !== 0 || !saved || saved.status !== "ok") {
+    toast("策略保存失败");
+    await refreshOverview(true);
+    return;
+  }
+  await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
+  toast("策略已保存并生效");
+  await refreshOverview(true);
 }
 
 /* ---------- 定时 ---------- */
+let _schedMode = "daily";
+function setSchedModeUI(mode) {
+  _schedMode = mode === "interval" ? "interval" : "daily";
+  const dBox = document.getElementById("schedDailyBox");
+  const iBox = document.getElementById("schedIntervalBox");
+  if (dBox) dBox.hidden = _schedMode !== "daily";
+  if (iBox) iBox.hidden = _schedMode !== "interval";
+  const bD = document.getElementById("modeDaily"), bI = document.getElementById("modeInterval");
+  if (bD) bD.classList.toggle("active", _schedMode === "daily");
+  if (bI) bI.classList.toggle("active", _schedMode === "interval");
+}
+
 async function loadSchedule() {
   if (!Bridge.ready) return;
   const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
   const d = parseLoose(r.stdout);
   if (!d) return;
   const s = d.schedule || {};
+  setSchedModeUI(s.mode === "interval" ? "interval" : "daily");
   document.getElementById("schedHour").value = Number(s.t1 ?? 0);
   document.getElementById("schedMin").value = Number(s.m1 ?? 0);
   const h2 = document.getElementById("schedHour2"), m2 = document.getElementById("schedMin2");
   const hasSecond = s.t2 !== undefined && s.t2 !== "" && s.t2 !== null;
   h2.value = hasSecond ? Number(s.t2) : "";
   m2.value = hasSecond ? Number(s.m2 ?? 0) : "";
+  const iv = document.getElementById("schedIntervalVal"), iu = document.getElementById("schedIntervalUnit");
+  if (iv) iv.value = Number(s.interval || 6);
+  if (iu) iu.value = s.interval_unit || "hour";
   document.getElementById("schedNote").textContent = s.next_run_epoch
     ? `下次执行：${new Date(s.next_run_epoch * 1000).toLocaleString()}`
     : "尚未计算下次执行时间";
-  document.getElementById("schedState").textContent = `${String(s.t1 ?? 0).padStart(2, "0")}:${String(s.m1 ?? 0).padStart(2, "0")}`;
+  document.getElementById("schedState").textContent = _schedMode === "interval"
+    ? `每 ${s.interval || 6} ${s.interval_unit === "day" ? "天" : s.interval_unit === "minute" ? "分钟" : "小时"}`
+    : `${String(s.t1 ?? 0).padStart(2, "0")}:${String(s.m1 ?? 0).padStart(2, "0")}${hasSecond ? ` / ${String(s.t2).padStart(2, "0")}:${String(s.m2 ?? 0).padStart(2, "0")}` : ""}`;
 }
 
 async function saveSchedule() {
-  const h = Math.max(0, Math.min(23, Number(document.getElementById("schedHour").value) || 0));
-  const m = Math.max(0, Math.min(59, Number(document.getElementById("schedMin").value) || 0));
-  const h2raw = document.getElementById("schedHour2").value.trim();
-  const m2raw = document.getElementById("schedMin2").value.trim();
-  const h2 = h2raw === "" ? "" : Math.max(0, Math.min(23, Number(h2raw) || 0));
-  const m2 = m2raw === "" ? "0" : Math.max(0, Math.min(59, Number(m2raw) || 0));
-  const cmd = [
-    `F="${FILES.timing_conf}"`, `touch "$F"`,
-    `if grep -q '^Set_Mode=' "$F"; then sed -i 's/^Set_Mode=.*/Set_Mode=daily/' "$F"; else echo "Set_Mode=daily" >> "$F"; fi`,
-    `if grep -q '^Set_Time1=' "$F"; then sed -i 's/^Set_Time1=.*/Set_Time1=${h}/' "$F"; else echo "Set_Time1=${h}" >> "$F"; fi`,
-    `if grep -q '^Set_minute1=' "$F"; then sed -i 's/^Set_minute1=.*/Set_minute1=${m}/' "$F"; else echo "Set_minute1=${m}" >> "$F"; fi`,
-    `if [ -n "${h2}" ]; then
-       if grep -q '^Set_Time2=' "$F"; then sed -i 's/^Set_Time2=.*/Set_Time2=${h2}/' "$F"; else echo "Set_Time2=${h2}" >> "$F"; fi
-       if grep -q '^Set_minute2=' "$F"; then sed -i 's/^Set_minute2=.*/Set_minute2=${m2}/' "$F"; else echo "Set_minute2=${m2}" >> "$F"; fi
-     else
-       sed -i '/^Set_Time2=/d; /^Set_minute2=/d' "$F"
-     fi`,
-    `echo ok`,
-  ].join("; ");
-  const r = await execCmd(cmd, 20000);
-  if (r.errno !== 0) { toast("保存失败"); return; }
-  await applySchedule();
+  const btn = document.getElementById("btnSaveSchedule");
+  if (btn) btn.disabled = true;
+  try {
+    let cmd;
+    if (_schedMode === "interval") {
+      const iv = Math.max(1, Math.min(1440, Math.trunc(Number(document.getElementById("schedIntervalVal").value) || 6)));
+      const unit = document.getElementById("schedIntervalUnit").value || "hour";
+      cmd = `${SHELL} "${CTL_SCRIPT}" save_schedule interval ${iv} ${unit}`;
+    } else {
+      const h = Math.max(0, Math.min(23, Math.trunc(Number(document.getElementById("schedHour").value) || 0)));
+      const m = Math.max(0, Math.min(59, Math.trunc(Number(document.getElementById("schedMin").value) || 0)));
+      const h2raw = document.getElementById("schedHour2").value.trim();
+      const m2raw = document.getElementById("schedMin2").value.trim();
+      const h2 = h2raw === "" ? "" : String(Math.max(0, Math.min(23, Math.trunc(Number(h2raw) || 0))));
+      const m2 = h2 === "" ? "" : String(Math.max(0, Math.min(59, Math.trunc(Number(m2raw) || 0))));
+      cmd = `${SHELL} "${CTL_SCRIPT}" save_schedule daily ${h} ${m} '${h2}' '${m2}'`;
+    }
+    const r = await execCmd(cmd, 30000);
+    const d = parseLoose(r.stdout);
+    if (r.errno === 0 && d && (d.status === "ok" || d.ok === true)) toast("定时已原子保存并热重载");
+    else toast(`保存失败：${String((d && (d.message || d.error)) || r.stderr || "未知原因").slice(0, 60)}`);
+    await loadSchedule();
+    await refreshOverview(true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 /* 调度脚本归模块所有：写完定时设置后由 autopurge_ctl.sh apply_schedule 重新应用，
@@ -1747,11 +1809,15 @@ function syncRuleIndex(r) {
   });
 }
 
+let _ruleLoadSeq = 0;
 async function loadRuleFile() {
   if (!Bridge.ready) { document.getElementById("ruleList").innerHTML = '<div class="empty">未连接 Root</div>'; return; }
-  const path = FILES[STATE.rules.type];
+  const seq = ++_ruleLoadSeq;
+  const type = STATE.rules.type;
+  const path = FILES[type];
   document.getElementById("rulePath").textContent = path;
   const r = await execCmd(`cat "${path}" 2>/dev/null`, 15000);
+  if (seq !== _ruleLoadSeq || type !== STATE.rules.type) return;
   // 读取失败（文件不存在、无权限或超时）时不允许保存：否则会用空内容覆盖原有的名单文件。
   STATE.rules.loadFailed = r.errno !== 0;
   const text = String(r.stdout || "");
@@ -1797,8 +1863,12 @@ function addRuleItem() {
   if (STATE.rules.loadFailed) { toast("名单文件尚未成功读取，暂不能修改"); return; }
   const inp = document.getElementById("ruleNewPath");
   const v = inp.value.trim();
-  if (!v) { toast("请输入路径"); return; }
-  if (!v.startsWith("/")) { toast("需要绝对路径"); return; }
+  if (!v) { toast("请输入路径或包名"); return; }
+  const isPkg = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(v);
+  if (!v.startsWith("/") && !(STATE.rules.type === "whitelist" && isPkg)) {
+    toast(STATE.rules.type === "whitelist" ? "需要绝对路径或合法包名" : "需要绝对路径");
+    return;
+  }
   if (/\.\.|[\n\r"'`$|;&<>]/.test(v)) { toast("路径含不支持的字符"); return; }
   if (STATE.rules.type === "mtlist" && isProtectedMtRule(v)) {
     toast("该规则会清理受保护的共享存储/系统目录，已拒绝");
@@ -1876,10 +1946,17 @@ async function saveRuleFile() {
   let content = STATE.rules.raw.join(STATE.rules.eol);
   if (content && !content.endsWith("\n")) content += STATE.rules.eol;
   let b64;
-  try { b64 = btoa(unescape(encodeURIComponent(content))); }
-  catch (_) { toast("保存失败：文件里有无法编码的字符"); return; }
-  const r = await execCmd(`printf '%s' '${b64}' | base64 -d > "${path}"`, 15000);
-  toast(r.errno === 0 ? "已保存" : "保存失败");
+  try {
+    const bytes = new TextEncoder().encode(content);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    b64 = btoa(bin);
+  } catch (_) { toast("保存失败：文件里有无法编码的字符"); return; }
+  const r = await execCmd(`printf '%s' '${b64}' | ${SHELL} "${CTL_SCRIPT}" save_rule ${STATE.rules.type}`, 15000);
+  const d = parseLoose(r.stdout);
+  toast(r.errno === 0 && d && d.ok ? "已原子保存" : "保存失败");
+  const st = document.getElementById("ruleState");
+  if (st) st.textContent = `${STATE.rules.lines.length} 条`;
 }
 
 /* ---------- 名单预览 ---------- */
@@ -1949,11 +2026,13 @@ async function loadListPreview() {
 }
 
 /* ---------- 日志 ---------- */
+let _logLoadSeq = 0;
 async function loadLogs() {
   if (!Bridge.ready) { document.getElementById("logView").textContent = "未连接 Root"; return; }
-  const map = { clean: FILES.clear_log, history: FILES.history_log, interval: `${CONFIG_DIR}/interval.log` };
-  const f = map[STATE.logCategory] || map.clean;
-  const r = await execCmd(`tail -n 150 "${f}" 2>/dev/null`, 15000);
+  const seq = ++_logLoadSeq;
+  const cat = STATE.logCategory || "clean";
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" logs ${cat}`, 15000);
+  if (seq !== _logLoadSeq) return;
   document.getElementById("logView").textContent = String(r.stdout || "").trim() || "暂无日志";
 }
 
@@ -2067,7 +2146,7 @@ async function triggerCleanup(mode) {
   if (ONETAP.running) { toast("已有清理任务运行中，请稍候"); return; }
   // 模式只接受固定值，不把任何外部输入拼进命令行
   const safeMode = mode === "all" ? "all" : "manual";
-  const deepOn = !(STATE.status && STATE.status.config && STATE.status.config.deep_cleaning === false);
+  const deepOn = !(STATE.config && STATE.config.deep_cleaning === false);
   const preview = ONETAP.data;
   const lines = [`确认立即执行一键清理（${deepOn ? "包含深度清理" : "仅基础清理"}）？`];
   if (preview && typeof preview.total_bytes === "number") {
@@ -2188,6 +2267,201 @@ async function retryBridge() {
     loadOneTapPreview();
   } else {
     toast("仍未检测到 Root 桥接");
+  }
+}
+
+/* ---------- v5.3.0 新增交互能力 ---------- */
+function shQuote(s) {
+  return "'" + String(s ?? "").replace(/'/g, "'\\''") + "'";
+}
+
+async function quickWhitelistCache(idx) {
+  const f = (document.getElementById("cacheFilter")?.value || "").trim();
+  const src = f ? STATE.cacheAll : STATE.cache;
+  const it = src[idx];
+  if (!it || !it.package) return;
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} add_whitelist ${shQuote(it.package)}`, 12000);
+  const d = parseLoose(r.stdout);
+  if (r.errno === 0 && d && d.ok) {
+    toast(d.already ? `${it.package} 已在白名单中` : `已将 ${appName(it.package)} 加入白名单`);
+  } else {
+    toast("加入白名单失败");
+  }
+}
+
+async function loadTrendChart() {
+  const box = document.getElementById("trendChart");
+  if (!box || !Bridge.ready) return;
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} trend`, 10000);
+  const d = parseLoose(r.stdout);
+  const items = (d && Array.isArray(d.items)) ? d.items.slice(-14) : [];
+  if (items.length < 2) {
+    box.innerHTML = "";
+    return;
+  }
+  const pcts = items.map((x) => {
+    const t = Number(x.total_kb || 0), u = Number(x.used_kb || 0);
+    return t > 0 ? Math.min(100, Math.max(0, (u / t) * 100)) : 0;
+  });
+  const minP = Math.max(0, Math.min(...pcts) - 3);
+  const maxP = Math.min(100, Math.max(...pcts) + 3);
+  const span = Math.max(1, maxP - minP);
+  const w = 280, h = 48;
+  const pts = pcts.map((p, i) => {
+    const x = (i / (pcts.length - 1)) * w;
+    const y = h - ((p - minP) / span) * (h - 8) - 4;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+  box.innerHTML = `<div class="scan-hint left" style="margin-bottom:4px">近期空间占用趋势（最近 ${items.length} 次记录）</div>` +
+    `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">` +
+    `<polyline fill="none" stroke="var(--accent, #2563eb)" stroke-width="2" points="${pts}" /></svg>`;
+}
+
+let _quarantineItems = [];
+async function loadQuarantine() {
+  const box = document.getElementById("quarantineList");
+  const cnt = document.getElementById("quarantineCount");
+  if (!box || !Bridge.ready) return;
+  box.innerHTML = '<div class="empty">加载隔离区…</div>';
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} quarantine list`, 15000);
+  const d = parseLoose(r.stdout);
+  _quarantineItems = (d && Array.isArray(d.items)) ? d.items : [];
+  if (cnt) cnt.textContent = String(_quarantineItems.length);
+  if (!_quarantineItems.length) {
+    box.innerHTML = '<div class="empty">隔离区为空</div>';
+    return;
+  }
+  box.innerHTML = _quarantineItems.map((it, i) =>
+    `<div class="app-row">` +
+      `<div class="app-meta"><div class="app-name">${esc(String(it.path || "").split("/").pop() || it.id)}</div>` +
+      `<div class="app-pkg">${esc(it.path || "")}</div></div>` +
+      `<div class="app-size">${fmt(it.size || 0)}</div>` +
+      `<button class="btn tiny" onclick="restoreQuarantine(${i})">还原</button>` +
+    `</div>`
+  ).join("");
+}
+
+async function restoreQuarantine(idx) {
+  const it = _quarantineItems[idx];
+  if (!it || !it.id) return;
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} quarantine restore ${shQuote(it.id)}`, 15000);
+  const d = parseLoose(r.stdout);
+  if (r.errno === 0 && d && d.ok) {
+    toast("已还原到原路径");
+    await loadQuarantine();
+  } else {
+    toast(`还原失败：${String((d && d.error) || "未知原因")}`);
+  }
+}
+
+async function purgeQuarantine() {
+  if (!confirm("确认彻底清空隔离区内的全部文件？清空后无法恢复。")) return;
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} quarantine purge`, 30000);
+  const d = parseLoose(r.stdout);
+  if (r.errno === 0 && d && d.ok) {
+    toast(`已彻底清空 ${d.purged || 0} 项，释放 ${fmt(d.freed_bytes || 0)}`);
+    await loadQuarantine();
+  } else {
+    toast("清空隔离区失败");
+  }
+}
+
+async function scanEmpty() {
+  const box = document.getElementById("emptyList");
+  const hint = document.getElementById("emptyHint");
+  const btn = document.getElementById("btnCleanEmpty");
+  if (!box || !Bridge.ready) return;
+  box.innerHTML = '<div class="empty">正在扫描空目录与 0 字节文件…</div>';
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} empty scan /sdcard`, 30000);
+  const d = parseLoose(r.stdout);
+  const items = (d && Array.isArray(d.items)) ? d.items : [];
+  if (hint) hint.textContent = `发现空目录 ${d?.empty_dirs || 0} 个、0 字节文件 ${d?.zero_files || 0} 个`;
+  if (btn) btn.disabled = items.length === 0;
+  box.innerHTML = items.slice(0, 60).map((it) =>
+    `<div class="app-row"><div class="app-meta"><div class="app-name">${esc(it.path)}</div>` +
+    `<div class="app-pkg">${it.type === "dir" ? "空目录" : "0 字节文件"}</div></div></div>`
+  ).join("") || '<div class="empty">未发现空目录或 0 字节文件</div>';
+}
+
+async function cleanEmpty() {
+  if (!confirm("确认清理已扫描到的空目录和 0 字节文件？")) return;
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} empty apply /sdcard`, 30000);
+  const d = parseLoose(r.stdout);
+  toast(r.errno === 0 && d && d.ok ? `已清理 ${d.removed || 0} 项` : "清理失败");
+  await scanEmpty();
+}
+
+let _drillItems = [];
+async function drillDir(targetPath) {
+  const box = document.getElementById("drillList");
+  const pEl = document.getElementById("drillPath");
+  if (!box || !Bridge.ready) return;
+  if (pEl) pEl.textContent = targetPath;
+  box.innerHTML = '<div class="empty">正在统计目录占用…</div>';
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} drill ${shQuote(targetPath)} 40`, 30000);
+  const d = parseLoose(r.stdout);
+  _drillItems = (d && Array.isArray(d.items)) ? d.items : [];
+  const parent = targetPath.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/";
+  const backRow = (targetPath !== "/data/media/0" && targetPath !== "/")
+    ? `<div class="app-row"><div class="app-meta"><div class="app-name">⬆ 返回上级 (${esc(parent)})</div></div><button class="btn tiny" onclick="drillDir(${JSON.stringify(parent).replace(/"/g, "&quot;")})">返回</button></div>`
+    : "";
+  box.innerHTML = backRow + (_drillItems.map((it, i) =>
+    `<div class="app-row"><div class="app-meta"><div class="app-name">${it.type === "dir" ? "📁 " : "📄 "}${esc(it.name)}</div>` +
+    `<div class="app-pkg">${esc(it.path)}</div></div>` +
+    `<div class="app-size">${fmt(it.size || 0)}</div>` +
+    (it.type === "dir" ? `<button class="btn tiny" onclick="drillDirIndex(${i})">进入</button>` : "") +
+    `</div>`
+  ).join("") || '<div class="empty">目录为空或无权限读取</div>');
+}
+
+function drillDirIndex(idx) {
+  const it = _drillItems[idx];
+  if (it && it.path) drillDir(it.path);
+}
+
+async function testSingleRule() {
+  const inp = document.getElementById("ruleNewPath");
+  const out = document.getElementById("ruleTestResult");
+  const rule = (inp?.value || "").trim();
+  if (!rule || !rule.startsWith("/")) { toast("请输入绝对路径规则再试跑"); return; }
+  if (out) out.textContent = "正在试跑规则…";
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} test_rule ${shQuote(rule)}`, 20000);
+  const d = parseLoose(r.stdout);
+  if (!d || !d.ok) {
+    if (out) out.textContent = `规则无效或被拒绝：${String((d && d.error) || "unknown")}`;
+    return;
+  }
+  if (out) {
+    out.textContent = `试跑结果：命中 ${d.matched} 项（可清理 ${d.cleanable} 项 · ${fmt(d.cleanable_bytes)}，被保护拦截 ${d.blocked} 项）`;
+  }
+}
+
+async function runMaint(action) {
+  const note = document.getElementById("maintNote");
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} maint ${shQuote(action)}`, 30000);
+  const d = parseLoose(r.stdout);
+  if (r.errno === 0 && d && d.ok) {
+    if (action === "diag") {
+      const info = `版本 ${d.version} | 引擎 ${d.engine} | Android API ${d.sdk} | ${d.brand} | ${d.moddir}`;
+      if (note) note.textContent = info;
+      toast("环境诊断完成");
+    } else {
+      toast(action === "trim_caches" ? "系统缓存裁剪完成" : "闪存 FSTRIM 完成");
+    }
+  } else {
+    toast(`维护操作失败：${String((d && d.error) || "不支持")}`);
+  }
+}
+
+async function exportConfigBackup() {
+  const note = document.getElementById("maintNote");
+  const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} export_config`, 15000);
+  const d = parseLoose(r.stdout);
+  if (r.errno === 0 && d && d.ok) {
+    if (note) note.textContent = `配置与名单已备份到：${d.path}`;
+    toast("配置备份成功");
+  } else {
+    toast("配置备份失败");
   }
 }
 
