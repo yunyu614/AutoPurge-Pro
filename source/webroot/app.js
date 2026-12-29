@@ -115,13 +115,31 @@ function detectBridge() {
     }
   } catch (_) {}
   try {
-    if (window.ap && typeof window.ap.exec === "function") { Bridge.obj = window.ap; Bridge.ready = true; return true; }
+    if (window.ap && typeof window.ap.exec === "function") {
+      Bridge.obj = window.ap; Bridge.ready = true;
+      if (window.ap.info && window.ap.info.moduleDir) {
+        MODDIR = String(window.ap.info.moduleDir).replace(/\/+$/, "");
+        CTL_SCRIPT = `${MODDIR}/bin/autopurge_ctl.sh`;
+      }
+      return true;
+    }
   } catch (_) {}
   try {
-    if (window.mmrl && window.mmrl.exec) { Bridge.obj = window.mmrl; Bridge.ready = true; return true; }
+    if (window.mmrl && window.mmrl.exec) {
+      Bridge.obj = window.mmrl; Bridge.ready = true;
+      if (window.mmrl.info && window.mmrl.info.moduleDir) {
+        MODDIR = String(window.mmrl.info.moduleDir).replace(/\/+$/, "");
+        CTL_SCRIPT = `${MODDIR}/bin/autopurge_ctl.sh`;
+      }
+      return true;
+    }
   } catch (_) {}
   Bridge.ready = false;
   return false;
+}
+
+function isQuarantineEnabled() {
+  return !!(STATE.config && STATE.config.quarantine_enabled !== false);
 }
 
 function execDirect(cmd, timeoutMs = 25000) {
@@ -519,10 +537,19 @@ async function deleteSelectedApks() {
 /* ---------- 文件空间分析（只读） ---------- */
 function isSelectableStorageFile(path) {
   const p = String(path || "");
-  const inShared = p.startsWith("/sdcard/") || p.startsWith("/storage/emulated/0/") || p.startsWith("/data/media/0/");
-  if (!inShared || p.includes("/../") || p.includes("/..")) return false;
-  return !["/DCIM", "/Pictures", "/Movies", "/Documents", "/Android"]
-    .some((segment) => p.includes(segment));
+  let rel = "";
+  if (p.startsWith("/sdcard/")) rel = p.slice("/sdcard/".length);
+  else if (p.startsWith("/storage/emulated/0/")) rel = p.slice("/storage/emulated/0/".length);
+  else if (p.startsWith("/data/media/0/")) rel = p.slice("/data/media/0/".length);
+  else return false;
+  if (!rel || p.includes("/../") || p.endsWith("/..")) return false;
+  // 根目录隐藏隐私目录（如 .neoplayer_private、.autopurge_quarantine）一律只读保护
+  if (rel.startsWith(".")) return false;
+  const protectedSegs = new Set([
+    "dcim", "pictures", "movies", "documents", "android",
+    "music", "recordings", "download", "tencent",
+  ]);
+  return !rel.split("/").some((seg) => protectedSegs.has(seg.toLowerCase()));
 }
 
 async function scanFiles() {
@@ -591,23 +618,33 @@ async function deleteSelectedFiles() {
   const paths = [...STATE.filePicked];
   if (STATE.fileScanIncomplete) { toast("文件扫描不完整或存在读取异常，已阻止删除；请重新扫描并确认完整结果"); return; }
   if (!paths.length) { toast("请先勾选允许手动删除的文件"); return; }
-  if (!confirm(`永久删除已选中的 ${paths.length} 个文件？此操作不可撤销。`)) return;
+  const useQ = isQuarantineEnabled();
+  const qDays = (STATE.config && STATE.config.quarantine_days) || 3;
+  const promptMsg = useQ
+    ? `将选中的 ${paths.length} 个文件移入安全隔离区？\n可在「隔离区」中保留 ${qDays} 天并随时还原。`
+    : `永久删除已选中的 ${paths.length} 个文件？此操作不可撤销。`;
+  if (!confirm(promptMsg)) return;
   const btn = document.getElementById("btnDeleteFiles");
   if (btn) btn.disabled = true;
   try {
-    const job = await runCleaner(paths);
-    toast("已提交删除任务，正在等待结果");
+    const job = await runCleaner(paths, "basic", { allowQuarantine: true });
+    toast(useQ ? "已提交移入隔离区，正在等待结果" : "已提交删除任务，正在等待结果");
     const result = await waitCleanerResult(job.out);
     if (result && result.ok === true) {
-      const deleted = Number(result.deleted || 0);
-      const failed = Number(result.failed || 0);
-      const rejected = Number(result.rejected || 0);
-      const status = failed || rejected ? "部分完成" : "删除完成";
-      toast(`${status}：已删除 ${deleted} 项 · 失败 ${failed} 项 · 安全拦截 ${rejected} 项 · 释放 ${fmt(result.freed_size || 0)}`);
+      if (result.action === "move") {
+        toast(`已移入隔离区 ${Number(result.moved || 0)} 项 · 拦截 ${Number(result.rejected || 0)} 项 · 共 ${fmt(result.total_bytes || 0)}`);
+        if (typeof loadQuarantine === "function") loadQuarantine();
+      } else {
+        const deleted = Number(result.deleted || 0);
+        const failed = Number(result.failed || 0);
+        const rejected = Number(result.rejected || 0);
+        const status = failed || rejected ? "部分完成" : "删除完成";
+        toast(`${status}：已删除 ${deleted} 项 · 失败 ${failed} 项 · 安全拦截 ${rejected} 项 · 释放 ${fmt(result.freed_size || 0)}`);
+      }
       STATE.filePicked = new Set();
       await scanFiles();
-    } else toast("删除未完成，请查看扫描结果与日志");
-  } catch (e) { toast(`删除失败：${String(e.message || e).slice(0, 80)}`); }
+    } else toast("操作未完成，请查看扫描结果与日志");
+  } catch (e) { toast(`操作失败：${String(e.message || e).slice(0, 80)}`); }
   finally { if (btn) btn.disabled = STATE.filePicked.size === 0; }
 }
 /* ---------- 重复文件识别（每组始终保留一份，其余文件可手动勾选删除） ---------- */
@@ -694,22 +731,32 @@ async function deleteSelectedDuplicates() {
   const leavesNone = STATE.dupGroups.some((g, gi) => byGroup[gi] && byGroup[gi] >= g.files.length);
   if (leavesNone) { toast("每一组重复文件都要保留一份，已阻止删除"); return; }
   const total = picked.reduce((a, x) => a + Number(x.size || 0), 0);
-  if (!confirm(`永久删除选中的 ${picked.length} 个重复文件，共 ${fmt(total)}？\n每一组重复文件都会保留一份。此操作不可撤销。`)) return;
+  const useQ = isQuarantineEnabled();
+  const qDays = (STATE.config && STATE.config.quarantine_days) || 3;
+  const dupConfirm = useQ
+    ? `将选中的 ${picked.length} 个重复文件（共 ${fmt(total)}）移入安全隔离区？\n每一组重复文件都会保留一份，隔离区保留 ${qDays} 天可随时还原。`
+    : `永久删除选中的 ${picked.length} 个重复文件，共 ${fmt(total)}？\n每一组重复文件都会保留一份。此操作不可撤销。`;
+  if (!confirm(dupConfirm)) return;
   const btn = document.getElementById("btnDeleteDuplicates");
   if (btn) btn.disabled = true;
   try {
-    // 这些路径属于共享存储里的普通文件，走默认的 basic 档位
-    const job = await runCleaner(picked.map((x) => x.path));
-    toast("已提交删除任务，正在等待结果");
+    // 这些路径属于共享存储里的普通文件，走默认的 basic 档位（开启隔离区时先移入隔离区）
+    const job = await runCleaner(picked.map((x) => x.path), "basic", { allowQuarantine: true });
+    toast(useQ ? "已提交移入隔离区，正在等待结果" : "已提交删除任务，正在等待结果");
     const result = await waitCleanerResult(job.out);
     if (result && result.ok === true) {
-      const deleted = Number(result.deleted || 0);
-      const failed = Number(result.failed || 0);
-      const rejected = Number(result.rejected || 0);
-      toast(`${failed || rejected ? "部分完成" : "删除完成"}：已删除 ${deleted} 项 · 失败 ${failed} 项 · 安全拦截 ${rejected} 项 · 释放 ${fmt(result.freed_size || 0)}`);
+      if (result.action === "move") {
+        toast(`已移入隔离区 ${Number(result.moved || 0)} 项 · 拦截 ${Number(result.rejected || 0)} 项 · 共 ${fmt(result.total_bytes || 0)}`);
+        if (typeof loadQuarantine === "function") loadQuarantine();
+      } else {
+        const deleted = Number(result.deleted || 0);
+        const failed = Number(result.failed || 0);
+        const rejected = Number(result.rejected || 0);
+        toast(`${failed || rejected ? "部分完成" : "删除完成"}：已删除 ${deleted} 项 · 失败 ${failed} 项 · 安全拦截 ${rejected} 项 · 释放 ${fmt(result.freed_size || 0)}`);
+      }
       await scanDuplicates();
     } else if (result && result.error === "already_running") toast("已有清理任务运行，本次未重复执行");
-    else toast("删除未完成，请重新扫描确认");
+    else toast("操作未完成，请重新扫描确认");
   } catch (e) {
     toast(`删除失败：${String(e && e.message ? e : "").slice(0, 80)}`);
   } finally {
@@ -985,24 +1032,34 @@ function toggleCorpse(index, on) {
 async function cleanCorpse() {
   if (STATE.corpseTruncated || STATE.corpseErrors > 0) { toast("卸载残留扫描不完整或存在读取异常，已阻止清理；请重新扫描"); return; }
   if (!STATE.corpsePicked.size) { toast("没有选中残留"); return; }
-  if (!confirm(`清理 ${STATE.corpsePicked.size} 个残留目录？将清空所选目录内容并将目录本身一并删除，删除不可撤销，不动其他路径。`)) return;
+  const useQ = isQuarantineEnabled();
+  const qDays = (STATE.config && STATE.config.quarantine_days) || 3;
+  const msg = useQ
+    ? `将 ${STATE.corpsePicked.size} 个残留目录移入安全隔离区（保留 ${qDays} 天可恢复）？`
+    : `清理 ${STATE.corpsePicked.size} 个残留目录？将清空所选目录内容并将目录本身一并删除，删除不可撤销，不动其他路径。`;
+  if (!confirm(msg)) return;
   const paths = [...STATE.corpsePicked].filter((p) =>
     STATE.corpse.some((x) => x.path === p && (x.cleanup_allowed === true || x.manual_confirm_only === true)));
   if (!paths.length) { toast("没有可人工确认的残留目录"); return; }
   const btn = document.getElementById("btnCleanCorpse");
   btn.disabled = true;
   try {
-    const job = await runCleaner(paths);
-    toast("已开始清理残留目录，完成后自动刷新");
+    const job = await runCleaner(paths, "basic", { allowQuarantine: true });
+    toast(useQ ? "已开始移入隔离区，完成后自动刷新" : "已开始清理残留目录，完成后自动刷新");
     (async () => {
       try {
         const res = await waitCleanerResult(job.out);
         if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
         else if (res && res.ok === true) {
-          const deleted = Number(res.deleted || 0);
-          const failed = Number(res.failed || 0);
-          const rejected = Number(res.rejected || 0);
-          toast(`${failed || rejected ? "部分完成" : "清理完成"}：已处理 ${deleted} 项 · 失败 ${failed} · 安全拦截 ${rejected} · 释放 ${fmt(res.freed_size || 0)}`);
+          if (res.action === "move") {
+            toast(`已移入隔离区 ${Number(res.moved || 0)} 项 · 拦截 ${Number(res.rejected || 0)} · 共 ${fmt(res.total_bytes || 0)}`);
+            if (typeof loadQuarantine === "function") loadQuarantine();
+          } else {
+            const deleted = Number(res.deleted || 0);
+            const failed = Number(res.failed || 0);
+            const rejected = Number(res.rejected || 0);
+            toast(`${failed || rejected ? "部分完成" : "清理完成"}：已处理 ${deleted} 项 · 失败 ${failed} · 安全拦截 ${rejected} · 释放 ${fmt(res.freed_size || 0)}`);
+          }
           const c = await scanCmd("corpse");
           STATE.corpse = (c && c.candidates) || [];
           STATE.corpseTruncated = c && c.truncated === true;
@@ -1419,6 +1476,9 @@ function toggleSpecialCat(ci, on) {
 }
 
 function tierCleanToast(res) {
+  if (res && res.action === "move") {
+    return `已移入隔离区 ${Number(res.moved || 0)} 项 · 拦截 ${Number(res.rejected || 0)} 项 · 共 ${fmt(res.total_bytes || 0)}`;
+  }
   const deleted = Number(res.deleted || 0);
   const failed = Number(res.failed || 0);
   const rejected = Number(res.rejected || 0);
@@ -1433,6 +1493,7 @@ function waitTierClean(job, which) {
       if (res && res.error === "already_running") toast("已有清理任务运行，本次未重复执行");
       else if (res && res.ok === true) {
         toast(tierCleanToast(res));
+        if (res.action === "move" && typeof loadQuarantine === "function") loadQuarantine();
         await scanTier(which);
       } else toast("清理仍在后台执行，稍后请重新扫描");
     } catch (e) {
@@ -1476,12 +1537,16 @@ async function cleanSpecialSelected() {
   const running = picked.some((x) => x.running === true);
   if (!confirm(`将清理所选类别：${names.join("、")}\n共 ${picked.length} 项，约 ${fmt(total)}。` +
     (running ? "\n相关应用正在运行，建议先退出应用后再清理。" : ""))) return;
-  if (!confirm(`再次确认：删除「${names.join("、")}」？\n聊天图片、视频和文件删除后，在聊天中将无法再查看，且无法恢复。`)) return;
+  const useQ = isQuarantineEnabled();
+  const qDays = (STATE.config && STATE.config.quarantine_days) || 3;
+  if (!confirm(useQ
+    ? `再次确认：将「${names.join("、")}」移入安全隔离区（保留 ${qDays} 天可恢复）？`
+    : `再次确认：删除「${names.join("、")}」？\n聊天图片、视频和文件删除后，在聊天中将无法再查看，且无法恢复。`)) return;
   st.cleaning = true;
   updateTierSummary("special");
   try {
-    const job = await runCleaner(picked.map((x) => x.path), "special");
-    toast("已开始清理，完成后自动重新扫描");
+    const job = await runCleaner(picked.map((x) => x.path), "special", { allowQuarantine: true });
+    toast(useQ ? "已开始移入隔离区，完成后自动重新扫描" : "已开始清理，完成后自动重新扫描");
     await waitTierClean(job, "special");
   } catch (e) {
     st.cleaning = false;
@@ -1523,10 +1588,10 @@ async function enableDeepCleaning() {
 const CLEAN_TIERS = ["basic", "basic,deep", "special"];
 
 /*
- * 清理放到后台跑：管道前面加 nohup ... & 后立即返回，WebView 不会卡在
- * 长命令上。状态写进临时文件，调用方延迟刷新即可看到结果。
+ * 清理放到后台跑：使用 POSIX 原生 trap '' HUP 替代可选的 nohup applet，
+ * 在无 BusyBox 的 KernelSU Next / APatch / 精简 ROM 上也能稳定后台执行。
  */
-async function runCleaner(paths, tiers) {
+async function runCleaner(paths, tiers, opts) {
   /* The native cleaner consumes newline-delimited paths; reject control chars
    * and overlong inputs before encoding so one filename cannot forge entries. */
   if (paths.some((p) => {
@@ -1541,12 +1606,16 @@ async function runCleaner(paths, tiers) {
   const out = cleanerOutPath();
   // 档位只接受固定值：basic（应用缓存、系统垃圾、残留、文件）、basic,deep（深度清理）、special（专项清理）
   const tier = CLEAN_TIERS.indexOf(tiers) >= 0 ? tiers : "basic";
+  const useQuarantine = !!(opts && opts.allowQuarantine && isQuarantineEnabled());
+  const actionCmd = useQuarantine
+    ? `${SHELL} "${CTL_SCRIPT}" quarantine move ${tier}`
+    : `${SHELL} "${CTL_SCRIPT}" clean_scan apply ${tier}`;
   /* set -C 让结果文件以独占方式创建，再由后台任务继承已打开的描述符。 */
-  const cmd = "set -C; exec 3>'" + out + "' || exit 1; { " + script + "; } | nohup " +
-    SHELL + " \"" + CTL_SCRIPT + "\" clean_scan apply " + tier + " >&3 2>&1 & exec 3>&-";
+  const cmd = "set -C; exec 3>'" + out + "' || exit 1; (trap '' HUP; { " + script + "; } | " +
+    actionCmd + " >&3 2>&1) </dev/null >/dev/null 2>&1 & exec 3>&-";
   const started = await execCmd(cmd, 8000);
   if (started.errno !== 0) throw new Error("无法创建清理结果文件");
-  return { background: true, out };
+  return { background: true, out, quarantined: useQuarantine };
 }
 
 /* 结果文件名不可预测，并且由 root 独占创建后再把文件描述符交给后台任务。
@@ -1893,11 +1962,20 @@ function switchRule(type) {
 function addRuleItem() {
   if (STATE.rules.loadFailed) { toast("名单文件尚未成功读取，暂不能修改"); return; }
   const inp = document.getElementById("ruleNewPath");
-  const v = inp.value.trim();
+  let v = inp.value.trim();
   if (!v) { toast("请输入路径或包名"); return; }
+  if (STATE.rules.type === "whitelist") {
+    if (v.startsWith(".") && !v.includes("/") && v !== "." && v !== "..") {
+      v = `/data/media/0/${v}`;
+      toast(`已自动补全共享存储路径：${v}`);
+    } else if (v.startsWith("/") && /\*+$/.test(v)) {
+      v = v.replace(/\/?\*+$/, "") || "/";
+      toast(`白名单按前缀生效，已规范化为：${v}`);
+    }
+  }
   const isPkg = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(v);
   if (!v.startsWith("/") && !(STATE.rules.type === "whitelist" && isPkg)) {
-    toast(STATE.rules.type === "whitelist" ? "需要绝对路径或合法包名" : "需要绝对路径");
+    toast(STATE.rules.type === "whitelist" ? "需要绝对路径、根目录隐藏目录名或合法包名" : "需要绝对路径");
     return;
   }
   if (/\.\.|[\n\r"'`$|;&<>]/.test(v)) { toast("路径含不支持的字符"); return; }
@@ -2198,7 +2276,7 @@ async function triggerCleanup(mode) {
   let out;
   try {
     out = cleanerOutPath();
-    const started = await execCmd(`set -C; exec 3>'${out}' || exit 1; nohup ${SHELL} "${CTL_SCRIPT}" clean ${safeMode} >&3 2>&1 & exec 3>&-`, 8000);
+    const started = await execCmd(`set -C; exec 3>'${out}' || exit 1; (trap '' HUP; ${SHELL} "${CTL_SCRIPT}" clean ${safeMode} >&3 2>&1) </dev/null >/dev/null 2>&1 & exec 3>&-`, 8000);
     if (started.errno !== 0) throw new Error("无法创建清理结果文件");
     toast("清理已在后台开始");
   } catch (e) {

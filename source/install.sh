@@ -30,7 +30,7 @@ wait_volume_key() {
             fails=$((fails + 1))
             if [ "$fails" -ge 10 ]; then
                 ui_print " - 音量键读取失败，采用模板默认配置"
-                return 1
+                return 2
             fi
             sleep 1
             continue
@@ -64,26 +64,30 @@ wait_volume_key() {
 }
 
 choose_key() {
-    # 环境不支持 getevent 时直接采用模板默认值，避免安装卡死
+    # 环境不支持 getevent 时返回 2，由调用方保留模板默认值，避免安装卡死或全部关闭
     if ! command -v getevent >/dev/null 2>&1; then
         ui_print " - 当前环境不支持音量键选择，采用默认配置"
-        return 1
+        return 2
     fi
     wait_volume_key
 }
 
 ask_feature() {
-    # $1=序号 $2=功能名 $3=说明；输出到全局 ASK_RESULT
+    # $1=序号 $2=功能名 $3=说明 [$4=默认值(默认true)]；输出到全局 ASK_RESULT
+    local def="${4:-true}" rc=0
     ui_print ""
     ui_print ">> [$1] 是否开启【$2】？"
     ui_print "      $3"
-    # $4=读取不到音量键时采用的默认值（模板默认开启）
-    if choose_key; then
+    choose_key || rc=$?
+    if [ "$rc" -eq 0 ]; then
         ui_print "      -> 状态: [开启]"
         ASK_RESULT="true"
-    else
+    elif [ "$rc" -eq 1 ]; then
         ui_print "      -> 状态: [关闭]"
         ASK_RESULT="false"
+    else
+        ui_print "      -> 状态: [默认: $def]"
+        ASK_RESULT="$def"
     fi
 }
 

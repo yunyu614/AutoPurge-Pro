@@ -81,6 +81,8 @@ find_busybox() {
     /data/adb/ksu/bin/busybox \
     /data/adb/ap/bin/busybox \
     /data/adb/magisk/busybox \
+    /debug_ramdisk/.magisk/busybox/busybox \
+    /data/adb/modules/busybox-ndk/system/bin/busybox \
     /system/bin/busybox; do
     if [ -x "$candidate" ] && "$candidate" --list 2>/dev/null | grep -qx crond; then
       echo "$candidate"
@@ -332,7 +334,7 @@ chmod 600 "$LOG_FILE" 2>/dev/null
 # Keep crond in foreground so its exact PID can be tracked. Redirect all
 # standard streams before backgrounding; this avoids relying on an optional
 # nohup applet in minimal Android/KernelSU environments.
-"$BB" crond -f -c "$CRON_DIR" -L "$LOG_FILE" </dev/null >/dev/null 2>&1 &
+(trap '' HUP; exec "$BB" crond -f -c "$CRON_DIR" -L "$LOG_FILE" </dev/null >/dev/null 2>&1) &
 CROND_PID=$!
 if ! printf '%s\n' "$CROND_PID" > "$PID_FILE"; then
   kill "$CROND_PID" 2>/dev/null

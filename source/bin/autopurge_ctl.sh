@@ -915,6 +915,10 @@ clean_apk_packages() {
         [ -f "$apk" ] && [ ! -L "$apk" ] || continue
         case "$apk" in "$download_path"/*) ;; *) continue ;; esac
         path_has_symlink_component "$apk" "$storage_root" && continue
+        if rule_conflicts_whitelist "$apk"; then
+            printf '%s %s\n' "$now_str" "[APK清理] 跳过白名单路径: $apk" >> "$CLEAR_LOG"
+            continue
+        fi
         if rm -f "$apk" 2>/dev/null; then
             printf '%s %s\n' "$now_str" "[APK清理] 删除安装包: $apk" >> "$CLEAR_LOG"
             printf '%s | APK清理 | %s\n' "$now_str" "$apk" >> "$HISTORY_LOG"
@@ -1110,13 +1114,13 @@ do_cleanup() {
     update_stats_from_run "$before_dirs" "$before_files" "$before_avail" "$now_str"
     chmod 644 "$HISTORY_LOG" "$COUNTER_FILE" "$CLEAR_LOG" 2>/dev/null
     # 清理完成并同步历史明细后再轮转，避免影响本轮日志差量解析；按 log_purge_size 配置决定阈值。
-    local log_limit_bytes=2097152
-    case "$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")" in
-        512K) log_limit_bytes=524288 ;;
-        1M)   log_limit_bytes=1048576 ;;
-        2M)   log_limit_bytes=2097152 ;;
-        5M)   log_limit_bytes=5242880 ;;
-        10M)  log_limit_bytes=10485760 ;;
+    local log_limit_bytes=5242880
+    case "$(get_conf_val "log_purge_size" "$MAIN_CONF" "5MB" | tr '[:lower:]' '[:upper:]')" in
+        512K|512KB) log_limit_bytes=524288 ;;
+        1M|1MB)     log_limit_bytes=1048576 ;;
+        2M|2MB)     log_limit_bytes=2097152 ;;
+        5M|5MB)     log_limit_bytes=5242880 ;;
+        10M|10MB)   log_limit_bytes=10485760 ;;
     esac
     rotate_log_file "$CLEAR_LOG" "$log_limit_bytes"
     rotate_log_file "$HISTORY_LOG" "$log_limit_bytes"
@@ -1921,7 +1925,7 @@ scan_cmd() {
                 /sdcard|/storage/emulated/0|/data/media/0) root=/data/media/0 ;;
                 *) echo '{"ok":false,"error":"unsupported_scan_root"}'; return 1 ;;
             esac
-            "$eng" storage "$root"
+            "$eng" storage "$root" --whitelist "$WHITELIST"
             ;;
         duplicates)
             local root="${3:-/sdcard}" min_size="${4:-1048576}"
@@ -1930,7 +1934,7 @@ scan_cmd() {
                 *) echo '{"ok":false,"error":"unsupported_scan_root"}'; return 1 ;;
             esac
             case "$min_size" in ''|*[!0-9]*) min_size=1048576 ;; esac
-            "$eng" duplicates "$root" --min "$min_size"
+            "$eng" duplicates "$root" --min "$min_size" --whitelist "$WHITELIST"
             ;;
         apk)
             local root="${3:-/sdcard}" limit="${4:-500}"
@@ -2193,8 +2197,9 @@ quarantine_cmd() {
             "$ENGINE" quarantine list --dir "$QUARANTINE_DIR"
             ;;
         move)
-            case "$tier" in basic|deep|special|basic,deep) ;; *) tier="special" ;; esac
-            "$ENGINE" quarantine move --dir "$QUARANTINE_DIR" --tier "$tier" \
+            local mtier="${4:-${3:-special}}"
+            case "$mtier" in basic|deep|special|basic,deep) ;; *) mtier="special" ;; esac
+            "$ENGINE" quarantine move --dir "$QUARANTINE_DIR" --tier "$mtier" \
                 --rules "$MODDIR/engine/rules/system_paths.conf" \
                 --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
             ;;

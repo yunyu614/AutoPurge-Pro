@@ -249,6 +249,42 @@ check "listed cache cleaned" gone "$PKG_DIR/files/listcache/x"
 check "listed directory kept" exists "$PKG_DIR/files/listcache"
 check "database still kept" exists "$PKG_DIR/files/databases/important.db"
 
+echo "== 7. storage/duplicates respect whitelist, hidden vaults & quarantine"
+STORE_FIX="$WORK/store_fix"
+mkdir -p "$STORE_FIX/.neoplayer_private" "$STORE_FIX/.autopurge_quarantine/q1" "$STORE_FIX/whitelisted_dir" "$STORE_FIX/normal_dir"
+dd if=/dev/zero of="$STORE_FIX/whitelisted_dir/big1.bin" bs=1048576 count=11 2>/dev/null
+dd if=/dev/zero of="$STORE_FIX/whitelisted_dir/big2.bin" bs=1048576 count=11 2>/dev/null
+dd if=/dev/zero of="$STORE_FIX/.autopurge_quarantine/q1/payload" bs=1048576 count=11 2>/dev/null
+dd if=/dev/zero of="$STORE_FIX/normal_dir/ok1.bin" bs=1048576 count=11 2>/dev/null
+dd if=/dev/zero of="$STORE_FIX/normal_dir/ok2.bin" bs=1048576 count=11 2>/dev/null
+cat > "$WORK/wl_store.conf" <<EOF
+$STORE_FIX/whitelisted_dir/*   
+EOF
+"$BIN" storage "$STORE_FIX" --whitelist "$WORK/wl_store.conf" > "$WORK/storage_wl.json"
+"$BIN" duplicates "$STORE_FIX" --min 1048576 --whitelist "$WORK/wl_store.conf" > "$WORK/dupes_wl.json"
+python3 - "$WORK/storage_wl.json" "$WORK/dupes_wl.json" <<'EOF'
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8"))
+d = json.load(open(sys.argv[2], encoding="utf-8"))
+s_paths = [x["path"] for x in s.get("top_files", [])]
+d_paths = [f["path"] for g in d.get("groups", []) for f in g.get("files", [])]
+assert not any("whitelisted_dir" in p for p in s_paths), s_paths
+assert not any(".autopurge_quarantine" in p for p in s_paths), s_paths
+assert any("normal_dir/ok1.bin" in p for p in s_paths), s_paths
+assert not any("whitelisted_dir" in p for p in d_paths), d_paths
+assert not any(".autopurge_quarantine" in p for p in d_paths), d_paths
+assert any("normal_dir/ok1.bin" in p for p in d_paths), d_paths
+print("storage/duplicates whitelist + quarantine filter verified")
+EOF
+pass=$((pass + 1))
+
+# Hidden vault under /data/media/0 must be rejected by manual clean even without whitelist
+mkdir -p /data/media/0/.neoplayer_private
+printf 'secret-video' > /data/media/0/.neoplayer_private/test_vault.priv
+printf '/data/media/0/.neoplayer_private/test_vault.priv\n' | "$BIN" clean --apply --whitelist /dev/null > "$WORK/vault_clean.json"
+check "hidden root vault protected from manual clean" exists /data/media/0/.neoplayer_private/test_vault.priv
+rm -rf /data/media/0/.neoplayer_private
+
 echo
 echo "engine tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

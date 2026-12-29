@@ -91,7 +91,24 @@ enabled_now() {
 }
 
 screen_state() {
-    local out
+    local bl_cur bl_max out
+    # 优先读取轻量背光节点，避免每次都唤醒 system_server 调 dumpsys power
+    for bl in /sys/class/backlight/*/brightness; do
+        [ -r "$bl" ] || continue
+        bl_cur=$(cat "$bl" 2>/dev/null | tr -d ' \r\n')
+        case "$bl_cur" in ''|*[!0-9]*) continue ;; esac
+        if [ "$bl_cur" -eq 0 ]; then
+            echo "off"
+            return 0
+        fi
+        bl_max=$(cat "${bl%brightness}max_brightness" 2>/dev/null | tr -d ' \r\n')
+        case "$bl_max" in ''|*[!0-9]*|0) bl_max=255 ;; esac
+        if [ $((bl_cur * 100 / bl_max)) -gt 8 ]; then
+            echo "on"
+            return 0
+        fi
+        break
+    done
     out=$(dumpsys power 2>/dev/null | grep -m1 -E 'mWakefulness=|Display Power: state=')
     case "$out" in
         *Awake*|*state=ON*) echo "on" ;;
@@ -120,10 +137,22 @@ battery_ok() {
             ;;
         esac
     fi
-    if [ "$max_temp" -gt 0 ] && [ -r /sys/class/power_supply/battery/temp ]; then
-        temp=$(cat /sys/class/power_supply/battery/temp 2>/dev/null | tr -d ' \r\n')
+    if [ "$max_temp" -gt 0 ]; then
+        local tpath
+        temp=""
+        for tpath in \
+            /sys/class/power_supply/battery/temp \
+            /sys/class/power_supply/bms/temp \
+            /sys/class/oplus_chg/battery/temp \
+            /sys/class/cms_class/battery_temp; do
+            if [ -r "$tpath" ]; then
+                temp=$(cat "$tpath" 2>/dev/null | tr -d ' \r\n')
+                [ -n "$temp" ] && break
+            fi
+        done
         case "$temp" in ''|*[!0-9]*) ;; *)
-            # Android battery/temp 单位为 0.1℃
+            # Android battery/temp 单位为 0.1℃（部分内核报 0.001℃）
+            [ "$temp" -gt 2000 ] && temp=$((temp / 100))
             if [ "$temp" -gt $((max_temp * 10)) ]; then
                 log_line "当前电池温度 $((temp / 10))℃ 高于阈值 ${max_temp}℃，顺延本次自动清理"
                 return 1

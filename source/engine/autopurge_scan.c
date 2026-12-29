@@ -1218,10 +1218,25 @@ static void load_whitelist(const char *file) {
         while (*p == ' ' || *p == '\t') p++;
         char *nl = strpbrk(p, "\r\n");
         if (nl) *nl = '\0';
+        size_t len = strlen(p);
+        while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) p[--len] = '\0';
         if (!*p || *p == '#') continue;
         if (*p == '/') {
+            /* 去掉末尾常见通配符（如 /sdcard/.neoplayer_private/* 或 /data/media/0/**），
+             * 让前缀白名单能按用户预期生效。 */
+            while (len > 1 && (p[len - 1] == '*' || p[len - 1] == '/')) {
+                if (p[len - 1] == '*') p[--len] = '\0';
+                else if (len > 1 && p[len - 1] == '/') p[--len] = '\0';
+                else break;
+            }
             if (g_wl_path_count < MAX_WL) {
                 snprintf(g_wl_paths[g_wl_path_count], PATH_LEN, "%.400s", p);
+                g_wl_path_count++;
+            }
+        } else if (*p == '.' && p[1] != '\0' && p[1] != '.' && !strchr(p, '/')) {
+            /* 根目录隐藏文件夹名（如 .neoplayer_private）自动按共享存储根目录路径加入白名单 */
+            if (g_wl_path_count < MAX_WL) {
+                snprintf(g_wl_paths[g_wl_path_count], PATH_LEN, "/data/media/0/%.350s", p);
                 g_wl_path_count++;
             }
         } else {
@@ -1251,6 +1266,10 @@ static int whitelist_path_match(const char *path) {
         canon_app_path(g_wl_paths[i], wcanon, sizeof(wcanon));
         l = strlen(wcanon);
         if (l == 0) continue;
+        if (l == 1 && wcanon[0] == '/') {
+            if (canon[0] == '/') return 1;
+            continue;
+        }
         if (is_shared) {
             if (strncasecmp(canon, wcanon, l) == 0 && (canon[l] == '\0' || canon[l] == '/'))
                 return 1;
@@ -1365,6 +1384,8 @@ static int is_manual_shared_file_path(const char *path) {
             rel = uend + 1;
     }
     if (!rel) return 0;
+    /* 保护共享存储根目录下的所有隐藏目录/隐私保险箱（如 .neoplayer_private、.autopurge_quarantine 等） */
+    if (rel[0] == '.') return 0;
     for (size_t i = 0; i < sizeof(protected) / sizeof(protected[0]); i++)
         if (has_segment(rel, protected[i])) return 0;
     return 1;
@@ -2444,7 +2465,7 @@ static int clean_one(const char *raw_line, int apply, uint64_t known_size, Clean
     if (!reject) {
         if (cache_path_package(line, cpkg, sizeof(cpkg)) && path_is_allowed(line)) {
             res->category = "app_cache";
-        } else if (system_rule_allows(line)) {
+        } else if (system_rule_allows(line) && !whitelist_path_match(line)) {
             res->category = "system_junk";
         } else if (is_manual_corpse_path(line) && !whitelist_path_match(line)) {
             res->category = "leftover";
@@ -2880,10 +2901,12 @@ static void walk_storage(const char *path, int depth) {
     char child[PATH_LEN * 2];
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!strcmp(e->d_name, ".autopurge_quarantine")) continue;
         if (storage_budget_exhausted()) break;
         g_walk_entries++;
         int n = snprintf(child, sizeof(child), "%s/%.200s", path, e->d_name);
         if (n <= 0 || (size_t)n >= sizeof(child)) { g_walk_errors++; continue; }
+        if (whitelist_path_match(child)) continue;
         struct stat st;
         if (lstat(child, &st) != 0) { g_walk_errors++; continue; }
         if (S_ISLNK(st.st_mode)) continue;
@@ -2913,13 +2936,14 @@ static int cmp_big(const void *a, const void *b) {
 
 static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap);
 
-static int cmd_storage(const char *root) {
+static int cmd_storage(const char *root, const char *whitelist_file) {
     char resolved[PATH_LEN];
     if (resolve_shared_scan_root(root, resolved, sizeof(resolved)) != 0) {
         fprintf(stderr, "ERR inaccessible shared-storage root: %s (%s)\n",
             root ? root : "(null)", strerror(errno));
         return 1;
     }
+    load_whitelist(whitelist_file);
     root = resolved;
     g_walk_bytes = 0; g_walk_files = 0; g_walk_entries = 0;
     g_walk_errors = 0; g_walk_truncated = 0; g_walk_started = time(NULL);
@@ -2999,10 +3023,12 @@ static void walk_duplicates(const char *path, int depth, uint64_t min_size) {
     char child[PATH_LEN * 2];
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!strcmp(e->d_name, ".autopurge_quarantine")) continue;
         if (dup_budget_exhausted()) break;
         g_dup_entries++;
         int n = snprintf(child, sizeof(child), "%s/%.500s", path, e->d_name);
         if (n < 0 || (size_t)n >= sizeof(child)) { g_dup_errors++; continue; }
+        if (whitelist_path_match(child)) continue;
         struct stat st;
         if (lstat(child, &st) != 0) { g_dup_errors++; continue; }
         if (S_ISLNK(st.st_mode)) continue;
@@ -3114,13 +3140,14 @@ static int resolve_shared_scan_root(const char *root, char *resolved, size_t cap
     return 0;
 }
 
-static int cmd_duplicates(const char *root, uint64_t min_size) {
+static int cmd_duplicates(const char *root, uint64_t min_size, const char *whitelist_file) {
     char resolved[PATH_LEN];
     if (resolve_shared_scan_root(root, resolved, sizeof(resolved)) != 0) {
         fprintf(stderr, "ERR invalid or inaccessible shared-storage root: %s (%s)\n",
             root ? root : "(null)", strerror(errno));
         return 1;
     }
+    load_whitelist(whitelist_file);
     root = resolved;
     g_dup_count = 0;
     g_dup_entries = 0;
@@ -4028,16 +4055,22 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(c, "storage")) {
         const char *root = argc > 2 && argv[2][0] != '-' ? argv[2] : "/sdcard";
+        const char *wl = NULL;
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--whitelist") && i + 1 < argc) wl = argv[++i];
+        }
         if (root[0] != '/') { fprintf(stderr, "ERR need absolute root\n"); return 1; }
-        return cmd_storage(root);
+        return cmd_storage(root, wl);
     }
     if (!strcmp(c, "duplicates")) {
         const char *root = argc > 2 && argv[2][0] != '-' ? argv[2] : "/sdcard";
+        const char *wl = NULL;
         uint64_t min_size = DUP_MIN_BYTES;
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--min") && i + 1 < argc) min_size = (uint64_t)strtoull(argv[++i], NULL, 10);
+            else if (!strcmp(argv[i], "--whitelist") && i + 1 < argc) wl = argv[++i];
         }
-        return cmd_duplicates(root, min_size);
+        return cmd_duplicates(root, min_size, wl);
     }
     if (!strcmp(c, "apk")) {
         const char *root = argc > 2 && argv[2][0] != '-' ? argv[2] : "/sdcard";
