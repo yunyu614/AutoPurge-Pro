@@ -450,7 +450,7 @@ jobs:
           assert 'open_dir_nofollow_path(path)' in helpers
           assert 'unlink_regular_file_nofollow(line, cutoff, &freed, &kept)' in clean
           assert 'unlink(line)' not in clean
-          assert 'clear_dir_contents_age(line, cutoff, &removed, &kept, &failed)' in clean
+          assert 'clear_dir_contents_age(line, cutoff, &removed, &removed_dirs, &kept, &failed)' in clean
           assert 'unlink_emptied_dir_nofollow(line)' in clean
           assert "path_has_symlink(line)" in clean and "deep_guard(line" in clean
           print("directory and regular-file cleanup use fd-relative no-follow traversal")
