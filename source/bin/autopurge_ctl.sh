@@ -948,7 +948,7 @@ acquire_clean_lock() {
     owner=$(cat "$CLEAN_LOCK/pid" 2>/dev/null | tr -d ' \r\n')
     # 空锁目录可能正处于初始化窗口；必须保守拒绝回收。
     case "$owner" in ''|*[!0-9]*) return 1 ;; esac
-    if reclaim_stale_task_lock "$CLEAN_LOCK" "autopurge_ctl.sh"; then
+    if reclaim_stale_task_lock "$CLEAN_LOCK" ""; then
         if mkdir "$CLEAN_LOCK" 2>/dev/null; then
             write_clean_lock_owner || {
                 rm -f "$CLEAN_LOCK/pid" "$CLEAN_LOCK/starttime" "$CLEAN_LOCK/owner.tmp.$$" 2>/dev/null
