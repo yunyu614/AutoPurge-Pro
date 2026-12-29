@@ -1143,9 +1143,10 @@ static int has_segment(const char *path, const char *seg) {
     return 0;
 }
 
-/* 统一词法规范化：折叠 //、去末尾 /、拒绝 . / .. 段，并将 /data/data、/sdcard、/storage/emulated/0
- * 统一映射为物理路径，确保匹配、白名单、保护检查与删除口径完全一致。返回 0 成功，-1 非法或超长。 */
-static int canonicalize_lexical_path(const char *in, char *out, size_t cap) {
+/* 统一词法规范化：折叠 //、去末尾 /、拒绝 . / .. 段；
+ * map_aliases 非 0 时将 /data/data、/sdcard、/storage/emulated/<uid> 统一映射为物理路径供白名单/保护比较。
+ * 返回 0 成功，-1 非法或超长。 */
+static int canonicalize_lexical_path(const char *in, char *out, size_t cap, int map_aliases) {
     char tmp[PATH_LEN * 2];
     size_t w = 0;
     const char *p = in;
@@ -1165,23 +1166,25 @@ static int canonicalize_lexical_path(const char *in, char *out, size_t cap) {
     }
     if (w == 0) { tmp[w++] = '/'; }
     tmp[w] = '\0';
-    if (!strncmp(tmp, "/data/data", 10) && (tmp[10] == '/' || tmp[10] == '\0')) {
-        int n = snprintf(out, cap, "/data/user/0%s", tmp + 10);
-        return (n > 0 && (size_t)n < cap) ? 0 : -1;
-    }
-    if (!strncmp(tmp, "/sdcard", 7) && (tmp[7] == '/' || tmp[7] == '\0')) {
-        int n = snprintf(out, cap, "/data/media/0%s", tmp + 7);
-        return (n > 0 && (size_t)n < cap) ? 0 : -1;
-    }
-    if (!strncmp(tmp, "/storage/emulated/", 18)) {
-        const char *uend = NULL;
-        const char *u = tmp + 18;
-        if (*u >= '0' && *u <= '9') {
-            uend = u;
-            while (*uend >= '0' && *uend <= '9') uend++;
-            if (*uend == '/' || *uend == '\0') {
-                int n = snprintf(out, cap, "/data/media/%.*s%s", (int)(uend - u), u, uend);
-                return (n > 0 && (size_t)n < cap) ? 0 : -1;
+    if (map_aliases) {
+        if (!strncmp(tmp, "/data/data", 10) && (tmp[10] == '/' || tmp[10] == '\0')) {
+            int n = snprintf(out, cap, "/data/user/0%s", tmp + 10);
+            return (n > 0 && (size_t)n < cap) ? 0 : -1;
+        }
+        if (!strncmp(tmp, "/sdcard", 7) && (tmp[7] == '/' || tmp[7] == '\0')) {
+            int n = snprintf(out, cap, "/data/media/0%s", tmp + 7);
+            return (n > 0 && (size_t)n < cap) ? 0 : -1;
+        }
+        if (!strncmp(tmp, "/storage/emulated/", 18)) {
+            const char *uend = NULL;
+            const char *u = tmp + 18;
+            if (*u >= '0' && *u <= '9') {
+                uend = u;
+                while (*uend >= '0' && *uend <= '9') uend++;
+                if (*uend == '/' || *uend == '\0') {
+                    int n = snprintf(out, cap, "/data/media/%.*s%s", (int)(uend - u), u, uend);
+                    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+                }
             }
         }
     }
@@ -1234,7 +1237,7 @@ static void load_whitelist(const char *file) {
 /* /data/data/<包名> 与 /data/user/0/<包名> 是同一个目录。比较前统一成 /data/user/0，
  * 这样用户按任意一种写法填写的白名单都能生效。 */
 static void canon_app_path(const char *path, char *out, size_t cap) {
-    if (canonicalize_lexical_path(path, out, cap) != 0)
+    if (canonicalize_lexical_path(path, out, cap, 1) != 0)
         snprintf(out, cap, "%.1020s", path ? path : "");
 }
 
@@ -1355,7 +1358,7 @@ static int is_manual_shared_file_path(const char *path) {
     };
     char canon[PATH_LEN * 2];
     const char *rel = NULL;
-    if (canonicalize_lexical_path(path, canon, sizeof(canon)) != 0) return 0;
+    if (canonicalize_lexical_path(path, canon, sizeof(canon), 1) != 0) return 0;
     if (strncmp(canon, "/data/media/", 12) == 0) {
         const char *uend = NULL;
         if (numeric_segment(canon + 12, &uend) && *uend == '/' && uend[1] != '\0')
@@ -2375,7 +2378,7 @@ static int lists_load(const char * const files[], const char * const categories[
             }
             if (p[0] != '/') continue;
             /* 统一词法规范化并映射 /sdcard 与 /storage/emulated/0 到物理路径 */
-            if (canonicalize_lexical_path(p, joined, sizeof(joined)) != 0) {
+            if (canonicalize_lexical_path(p, joined, sizeof(joined), 1) != 0) {
                 fprintf(stderr, "WARN list %s: ignored invalid path: %s\n", files[k], p);
                 continue;
             }
@@ -2435,7 +2438,7 @@ static int clean_one(const char *raw_line, int apply, uint64_t known_size, Clean
     if (raw_line[0] != '/') reject = "not_absolute";
     else if (has_dotdot_segment(raw_line)) reject = "path_traversal";
     else if (strpbrk(raw_line, "\"'`|;&$<>")) reject = "illegal_char";
-    else if (canonicalize_lexical_path(raw_line, canon_buf, sizeof(canon_buf)) != 0) reject = "path_traversal";
+    else if (canonicalize_lexical_path(raw_line, canon_buf, sizeof(canon_buf), 0) != 0) reject = "path_traversal";
     else line = canon_buf;
 
     if (!reject) {
@@ -3512,7 +3515,7 @@ static int cmd_rotate_log(const char *raw_file, long max_mb) {
     if (max_mb < 1) max_mb = 5;
     if (max_mb > 512) max_mb = 512;
     limit_bytes = (uint64_t)max_mb * 1024ULL * 1024ULL;
-    if (canonicalize_lexical_path(raw_file, file, sizeof(file)) != 0 || path_has_symlink(file)) {
+    if (canonicalize_lexical_path(raw_file, file, sizeof(file), 0) != 0 || path_has_symlink(file)) {
         printf("{\"ok\":false,\"error\":\"invalid_or_symlink\"}\n");
         return 1;
     }
@@ -3563,7 +3566,7 @@ static int cmd_drill(const char *raw_path, int limit) {
     DrillEntry *arr;
     uint64_t total = 0;
     if (limit <= 0 || limit > 200) limit = 50;
-    if (canonicalize_lexical_path(raw_path, path, sizeof(path)) != 0 || path_has_symlink(path)) {
+    if (canonicalize_lexical_path(raw_path, path, sizeof(path), 0) != 0 || path_has_symlink(path)) {
         printf("{\"ok\":false,\"error\":\"invalid_path\"}\n");
         return 1;
     }
@@ -3715,7 +3718,7 @@ static int cmd_test_rule(const char *raw_rule, const char *wl) {
     int i, cleanable = 0, blocked = 0;
     uint64_t total_bytes = 0, cleanable_bytes = 0;
     if (!raw_rule || raw_rule[0] != '/' ||
-        canonicalize_lexical_path(raw_rule, canon, sizeof(canon)) != 0) {
+        canonicalize_lexical_path(raw_rule, canon, sizeof(canon), 1) != 0) {
         printf("{\"ok\":false,\"error\":\"invalid_rule\"}\n");
         return 1;
     }
@@ -3762,7 +3765,7 @@ static int valid_qid(const char *id) {
 
 static int cmd_quarantine(const char *action, const char *qdir, const char *arg, const char *wl, int days) {
     char qroot[PATH_LEN * 2];
-    if (!qdir || canonicalize_lexical_path(qdir, qroot, sizeof(qroot)) != 0 || path_has_symlink(qroot)) {
+    if (!qdir || canonicalize_lexical_path(qdir, qroot, sizeof(qroot), 0) != 0 || path_has_symlink(qroot)) {
         printf("{\"ok\":false,\"error\":\"invalid_quarantine_dir\"}\n");
         return 1;
     }
@@ -3785,7 +3788,7 @@ static int cmd_quarantine(const char *action, const char *qdir, const char *arg,
             if (!first) putchar(',');
             first = 0;
             if (strcmp(res.status, "would_delete") != 0 ||
-                canonicalize_lexical_path(line, canon, sizeof(canon)) != 0 ||
+                canonicalize_lexical_path(line, canon, sizeof(canon), 0) != 0 ||
                 lstat(canon, &st) != 0) {
                 rejected++;
                 printf("{\"path\":");
