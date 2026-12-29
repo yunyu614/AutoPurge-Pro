@@ -175,7 +175,27 @@ function fmt(bytes) {
   const u = ["B", "KB", "MB", "GB", "TB"];
   let i = 0, v = n;
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  if (i === 0) return `${Math.round(v)} B`;
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
+}
+
+function fmtCount(v) {
+  const n = Math.max(0, Math.floor(num(v, 0)));
+  return n.toLocaleString("en-US");
+}
+
+function fmtRecentTime(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s === "—") return "—";
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2})(?::\d{2})?$/);
+  if (!m) return s;
+  const now = new Date();
+  const y = now.getFullYear(), mo = now.getMonth() + 1, d = now.getDate();
+  const ry = Number(m[1]), rmo = Number(m[2]), rd = Number(m[3]);
+  if (ry === y && rmo === mo && rd === d) return `今天 ${m[4]}`;
+  const yest = new Date(y, mo - 1, d - 1);
+  if (ry === yest.getFullYear() && rmo === yest.getMonth() + 1 && rd === yest.getDate()) return `昨天 ${m[4]}`;
+  return ry === y ? `${m[2]}-${m[3]} ${m[4]}` : `${m[1]}-${m[2]}-${m[3]}`;
 }
 
 /* JSON 里的数值字段：缺失或不是数字时用 fallback，null 不当成 0。 */
@@ -242,16 +262,27 @@ async function _refreshOverviewInner() {
 
   // status 的统计都在 stats 里，之前从顶层读，永远是 undefined → 界面全 0
   const st2 = d.stats || {};
-  document.getElementById("ovFiles").textContent = Number(st2.total_files || 0).toLocaleString();
-  document.getElementById("ovDirs").textContent = Number(st2.total_dirs || 0).toLocaleString();
-  document.getElementById("ovLastFiles").textContent = `上次 ${Number(st2.last_run_files || 0)}`;
-  document.getElementById("ovLastDirs").textContent = `上次 ${Number(st2.last_run_dirs || 0)}`;
+  const lastFiles = Math.max(0, Math.floor(num(st2.last_run_files, 0)));
+  const lastDirs = Math.max(0, Math.floor(num(st2.last_run_dirs, 0)));
+  const totalFiles = Math.max(lastFiles, Math.floor(num(st2.total_files, 0)));
+  const totalDirs = Math.max(lastDirs, Math.floor(num(st2.total_dirs, 0)));
+  const lastFreedBytes = Math.max(0, num(st2.last_run_freed_bytes, 0));
+  const totalFreedBytes = Math.max(num(st2.total_freed_bytes, 0), lastFreedBytes);
+  const totalRuns = Math.max(0, Math.floor(num(st2.total_runs, 0)));
+
+  document.getElementById("ovFiles").textContent = fmtCount(totalFiles);
+  document.getElementById("ovDirs").textContent = fmtCount(totalDirs);
+  document.getElementById("ovLastFiles").textContent = `上次 ${fmtCount(lastFiles)}`;
+  document.getElementById("ovLastDirs").textContent = `上次 ${fmtCount(lastDirs)}`;
   // 释放量以引擎实际删除的字节数为准；df 差值会把其他应用的读写也算进来。
-  document.getElementById("ovFreed").textContent = fmt(st2.total_freed_bytes || 0);
+  document.getElementById("ovFreed").textContent = fmt(totalFreedBytes);
   const lastFreed = document.getElementById("ovLastFreed");
-  if (lastFreed) lastFreed.textContent = `上次清理释放 ${fmt(st2.last_run_freed_bytes || 0)}`;
-  document.getElementById("ovRuns").textContent = `执行 ${Number(st2.total_runs || 0)} 次`;
-  document.getElementById("ovLastTime").textContent = st2.last_clean_time || "—";
+  if (lastFreed) lastFreed.textContent = `上次清理释放 ${fmt(lastFreedBytes)}`;
+  document.getElementById("ovRuns").textContent = `执行 ${fmtCount(totalRuns)} 次`;
+  const lastTimeEl = document.getElementById("ovLastTime");
+  const rawTime = st2.last_clean_time || "—";
+  lastTimeEl.textContent = fmtRecentTime(rawTime);
+  lastTimeEl.title = rawTime;
 
   const s = d.schedule || {};
   const unitCn = { minute: "分钟", hour: "小时", day: "天" };
@@ -2054,7 +2085,7 @@ async function resetStats() {
   if (!confirm("重置累计统计？")) return;
   const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" reset_stats`, 15000);
   toast(r.errno === 0 ? "已重置" : "失败");
-  refreshOverview();
+  refreshOverview(true);
 }
 
 /* ---------- 一键清理的预览（概览） ---------- */
@@ -2263,8 +2294,8 @@ async function retryBridge() {
   if (Bridge.ready) {
     document.getElementById("bridgeBanner").hidden = true;
     toast("已连接");
-    refreshOverview();
-    loadOneTapPreview();
+    refreshOverview(true);
+    loadOneTapPreview(true);
   } else {
     toast("仍未检测到 Root 桥接");
   }

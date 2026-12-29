@@ -57,6 +57,20 @@ json_escape() {
     printf '%s' "$1" | tr '\r\n\t' '   ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
+# Android mksh 的 $(( )) 为 32 位有符号整数，累计字节超过 2 GiB 会溢出成负数。
+# 统一使用 awk 64 位浮点整数格式（%.0f）做无符号大数累加与下界比较。
+sum_uint() {
+    awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN { printf "%.0f", a + b }'
+}
+
+max_uint() {
+    awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN { printf "%.0f", (a > b ? a : b) }'
+}
+
+stats_field_is_negative() {
+    grep -Eq "\"$1\"[[:space:]]*:[[:space:]]*-[0-9]+" "$STATS_JSON" 2>/dev/null
+}
+
 get_conf_val() {
     # $1=key $2=file $3=default
     local val
@@ -1144,7 +1158,7 @@ engine_accumulate() {
             freed="$freed_size"
         fi
     fi
-    RUN_FREED_BYTES=$((RUN_FREED_BYTES + freed))
+    RUN_FREED_BYTES=$(sum_uint "$RUN_FREED_BYTES" "$freed")
     RUN_REMOVED=$((RUN_REMOVED + $(json_num "$1" removed)))
     RUN_REMOVED_DIRS=$((RUN_REMOVED_DIRS + $(json_num "$1" removed_dirs)))
     return 0
@@ -1189,16 +1203,15 @@ update_stats_from_run() {
     local prev_runs prev_freed prev_bytes total_runs total_freed_kb total_bytes
     prev_runs=$(stats_field "total_runs" 0)
     prev_freed=$(stats_field "total_freed_kb" 0)
-    if stats_has_field "total_freed_bytes"; then
+    if stats_has_field "total_freed_bytes" && ! stats_field_is_negative "total_freed_bytes"; then
         prev_bytes=$(stats_field "total_freed_bytes" 0)
     else
-        # v5.3.0 初始化的旧文件缺少字节字段。类别累计一直记录实际释放量，
-        # 此时用它补齐历史；已有字段（包括合法的 0）绝不覆盖，避免重复累计。
+        # 旧版文件缺少字节字段，或旧版 mksh 32 位算术曾溢出为负数时，从类别累计恢复真实历史。
         prev_bytes=$(cat_stats_total_bytes)
     fi
     total_runs=$((prev_runs + 1))
-    total_freed_kb=$((prev_freed + freed_kb))
-    total_bytes=$((prev_bytes + RUN_FREED_BYTES))
+    total_freed_kb=$(sum_uint "$prev_freed" "$freed_kb")
+    total_bytes=$(sum_uint "$prev_bytes" "$RUN_FREED_BYTES")
 
     local stats_tmp="$STATS_JSON.tmp.$$"
     cat > "$stats_tmp" <<EOF_STATS2
@@ -1506,14 +1519,15 @@ get_status_json() {
     total_runs=$(stats_field "total_runs" 0)
     total_freed_kb=$(stats_field "total_freed_kb" 0)
     observed_space_increase_kb=$(stats_field "observed_space_increase_kb" 0)
-    if stats_has_field "total_freed_bytes"; then
+    if stats_has_field "total_freed_bytes" && ! stats_field_is_negative "total_freed_bytes"; then
         total_freed_bytes=$(stats_field "total_freed_bytes" 0)
     else
-        # 旧版 Stats.json 没有该字段。按类别累计的实际字节补齐展示；
+        # 旧版 Stats.json 缺少该字段或曾因 32 位溢出变成负数时，按类别累计的实际字节补齐展示；
         # 下次清理会把这个值连同新增量写回 Stats.json。
         total_freed_bytes=$(cat_stats_total_bytes)
     fi
     last_run_freed_bytes=$(stats_field "last_run_freed_bytes" 0)
+    total_freed_bytes=$(max_uint "$total_freed_bytes" "$last_run_freed_bytes")
     freed_by_category=$(cat_stats_json)
     last_run_files=$(stats_field "last_run_files" 0)
     last_run_dirs=$(stats_field "last_run_dirs" 0)
@@ -1665,7 +1679,7 @@ preview_cleanup() {
         [ -f "$path" ] && [ ! -L "$path" ] || continue
         size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
         case "$size" in ''|*[!0-9]*) size=0 ;; esac
-        bytes=$((bytes + size))
+        bytes=$(sum_uint "$bytes" "$size")
     done < "$list_tmp"
     printf '%s,"items":[' "$bytes"
 

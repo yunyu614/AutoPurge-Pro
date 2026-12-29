@@ -9,8 +9,8 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>AutoPurge Pro</title>
-  <script src="theme-init.js?v=5310"></script>
-  <link rel="stylesheet" href="style.css?v=5310" />
+  <script src="theme-init.js?v=5320"></script>
+  <link rel="stylesheet" href="style.css?v=5320" />
 </head>
 <body>
 
@@ -19,7 +19,7 @@
     <span class="top-logo">AP</span>
     <div class="top-brand-text">
       <span class="top-name">AutoPurge Pro</span>
-      <span class="top-ver" id="topVersion">v5.3.1</span>
+      <span class="top-ver" id="topVersion">v5.3.2</span>
     </div>
   </div>
   <div class="top-status" id="topStatus"><i class="dot"></i><span>连接中</span></div>
@@ -70,27 +70,36 @@
       <div class="onetap-result" id="otResult" hidden></div>
     </div>
 
-  <div class="metric-grid">
-    <div class="metric">
-      <span class="metric-label">累计清理文件</span>
-      <strong class="metric-value c-blue" id="ovFiles">0</strong>
-      <span class="metric-sub" id="ovLastFiles">上次 0</span>
+    <div class="metric-grid">
+      <div class="metric metric-hero">
+        <div class="metric-hero-top">
+          <span class="metric-label">累计释放空间</span>
+          <span class="metric-pill" id="ovRuns">执行 0 次</span>
+        </div>
+        <strong class="metric-value c-green" id="ovFreed">0 B</strong>
+        <div class="metric-meta-row">
+          <span class="metric-chip" id="ovLastFreed">上次清理释放 0 B</span>
+        </div>
+      </div>
+      <div class="metric">
+        <span class="metric-label">累计清理文件</span>
+        <strong class="metric-value c-blue" id="ovFiles">0</strong>
+        <span class="metric-sub" id="ovLastFiles">上次 0</span>
       </div>
       <div class="metric">
         <span class="metric-label">累计清理目录</span>
         <strong class="metric-value c-amber" id="ovDirs">0</strong>
         <span class="metric-sub" id="ovLastDirs">上次 0</span>
       </div>
-    <div class="metric">
-      <span class="metric-label">累计释放</span>
-      <strong class="metric-value c-green" id="ovFreed">0 B</strong>
-      <span class="metric-sub" id="ovLastFreed">上次清理释放 0 B</span>
-      <span class="metric-sub" id="ovRuns">执行 0 次</span>
-    </div>
-      <div class="metric">
-        <span class="metric-label">最近清理</span>
-        <strong class="metric-value thin" id="ovLastTime">—</strong>
-        <span class="metric-sub" id="ovSchedule">—</span>
+      <div class="metric metric-wide">
+        <div class="metric-wide-main">
+          <span class="metric-label">最近清理</span>
+          <strong class="metric-value thin" id="ovLastTime">—</strong>
+        </div>
+        <div class="metric-wide-tags">
+          <span class="metric-label">定时计划</span>
+          <span class="metric-sub" id="ovSchedule">—</span>
+        </div>
       </div>
     </div>
 
@@ -382,7 +391,7 @@
       <div class="mine-project-top">
         <div class="mine-mark">AP</div>
         <div class="mine-project-title"><h3>AutoPurge Pro</h3><p>Android Root 清理与空间管理</p></div>
-        <span class="mine-version" id="mineVersion">v5.3.1</span>
+        <span class="mine-version" id="mineVersion">v5.3.2</span>
       </div>
       <div class="mine-project-meta">
         <div><span>项目作者</span><strong>liancan</strong></div>
@@ -611,7 +620,7 @@
 
     <div class="panel">
       <div class="panel-head"><h3>关于</h3></div>
-      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.3.1</span></div>
+      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.3.2</span></div>
       <div class="row-item"><div class="row-text"><h4>作者</h4></div><span class="val">liancan</span></div>
       <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
     </div>
@@ -651,7 +660,7 @@
 </nav>
 
 <div id="toastBox" class="toast">操作成功</div>
-<script src="app.js?v=5310"></script>
-<script src="ui-effects.js?v=5310"></script>
+<script src="app.js?v=5320"></script>
+<script src="ui-effects.js?v=5320"></script>
 </body>
 </html>
