@@ -448,7 +448,7 @@ jobs:
           assert 'openat(dirfd, part' in helpers
           assert 'O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC' in helpers
           assert 'open_dir_nofollow_path(path)' in helpers
-          assert 'unlink_regular_file_nofollow(line, &freed)' in clean
+          assert 'unlink_regular_file_nofollow(line, cutoff, &freed, &kept)' in clean
           assert 'unlink(line)' not in clean
           assert 'clear_dir_contents_age(line, cutoff, &removed, &kept, &failed)' in clean
           assert 'unlink_emptied_dir_nofollow(line)' in clean
