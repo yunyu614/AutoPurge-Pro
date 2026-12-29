@@ -104,7 +104,7 @@ base = "/data/user/0/com.autopurge.test"
 want = {
     base + "/code_cache": "code_cache",
     base + "/files/logs": "logs",
-    base + "/files/upgrade": "upgrade",
+    base + "/files/upgrade/app.apk": "upgrade",
     base + "/files/webview_bytedance": "webview",
     base + "/app_webview/Default/Cache": "webview",
     base + "/app_webview/Default/Code Cache": "webview",
@@ -137,7 +137,7 @@ $PKG_DIR/app_webview/Default/Cookies
 $PKG_DIR/files/logs/../keep.txt
 /data/system/keep.txt
 /data/media/0/Android/data/com.autopurge.test/files/keep.txt
-$PKG_DIR/files/upgrade
+$PKG_DIR/files/upgrade/app.apk
 $PKG_DIR/code_cache
 /data/anr
 /data/system/dropbox
@@ -152,9 +152,9 @@ base = sys.argv[2]
 for p in (base + "/files", base + "/files/keep.txt", base + "/files/databases/important.db",
           base + "/files/escape2", base + "/files/logs/escape", base + "/app_webview/Default/Cookies",
           base + "/files/logs/../keep.txt", "/data/system/keep.txt",
-          "/data/media/0/Android/data/com.autopurge.test/files/keep.txt", "/data/local/tmp"):
+          "/data/media/0/Android/data/com.autopurge.test/files/keep.txt", "/data/log", "/data/local/tmp"):
     assert st[p]["status"] == "rejected", (p, st[p])
-for p in (base + "/files/upgrade", base + "/code_cache", "/data/anr", "/data/system/dropbox", "/data/log"):
+for p in (base + "/files/upgrade/app.apk", base + "/code_cache", "/data/anr", "/data/system/dropbox"):
     assert st[p]["status"] == "would_delete", (p, st[p])
 print("clean dry-run: %d rejected, %d would be cleaned" % (d["rejected"], len(st) - d["rejected"]))
 EOF
@@ -163,7 +163,8 @@ check "dry-run leaves the upgrade package" exists "$PKG_DIR/files/upgrade/app.ap
 echo "== 3. clean --apply removes only matched caches and keeps recent files"
 "$BIN" clean --apply --tier basic,deep --deep-rules "$RULES" --packages "$LIST" --whitelist "$WL" --rules "$SYSRULES" > "$WORK/clean2.json" <<EOF
 $PKG_DIR/files/logs
-$PKG_DIR/files/upgrade
+$PKG_DIR/files/upgrade/app.apk
+$PKG_DIR/files/upgrade/today.apk
 $PKG_DIR/code_cache
 $PKG_DIR/app_webview/Default/Cache
 $PKG_DIR/files/escape2
