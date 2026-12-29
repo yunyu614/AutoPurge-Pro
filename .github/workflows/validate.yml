@@ -510,9 +510,8 @@ jobs:
           result = json.load(open(sys.argv[1], encoding="utf-8"))
           items = {item["path"]: item for item in result["items"]}
           assert items["/data/anr"]["cleanup_allowed"] is True, items
-          # L1/L2 rules in the shipped table are cleanable, including the system log locations
-          # that the old hard-coded allowlist used to reject.
-          assert items["/data/log"]["cleanup_allowed"] is True, items
+          # v5.3.0: broad /data/log root is protected by system_forbidden(); specific locations remain cleanable.
+          assert items["/data/log"]["cleanup_allowed"] is False, items
           assert items["/data/system/dropbox"]["cleanup_allowed"] is True, items
           assert items["/data/miui/debug_log"]["cleanup_allowed"] is False, items
           PY
