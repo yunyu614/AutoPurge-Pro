@@ -45,7 +45,11 @@ ENGINE="$MODDIR/engine/autopurge_scan"
 DEEP_RULES="$MODDIR/engine/rules/deep_paths.conf"
 RUN_FREED_BYTES=0
 RUN_REMOVED=0
+RUN_REMOVED_DIRS=0
 RUN_BEFORE_LINES=0
+RUN_RESULT_FILES=0
+RUN_RESULT_DIRS=0
+RUN_RESULT_FREED_KB=0
 
 # ---------------------------------------------------------------- 基础工具
 
@@ -207,6 +211,20 @@ stats_field() {
     v=$(grep -o "\"$1\"[[:space:]]*:[[:space:]]*[0-9]*" "$STATS_JSON" 2>/dev/null | tail -n1 | tr -d ' ":' | sed "s/^$1//")
     case "$v" in ''|*[!0-9]*) v="$2" ;; esac
     printf '%s' "$v"
+}
+
+stats_has_field() {
+    # 区分“字段缺失”和合法的 0。旧版 Stats.json 没有字节字段，升级时需要迁移。
+    grep -q "\"$1\"[[:space:]]*:[[:space:]]*[0-9]" "$STATS_JSON" 2>/dev/null
+}
+
+cat_stats_total_bytes() {
+    # CategoryStats.conf 每项为 类别=累计字节:累计条目；仅在旧 Stats 缺少字节字段时用于迁移。
+    local total
+    [ -f "$CAT_STATS" ] || { printf '0'; return 0; }
+    total=$(awk -F'[=:]' '$2 ~ /^[0-9]+$/ { sum += $2 } END { printf "%.0f", sum + 0 }' "$CAT_STATS" 2>/dev/null)
+    case "$total" in ''|*[!0-9]*) total=0 ;; esac
+    printf '%s' "$total"
 }
 
 stats_time_field() {
@@ -678,10 +696,14 @@ EOF_PATHS
   "total_dirs": 0,
   "total_runs": 0,
   "total_freed_kb": 0,
+  "total_freed_bytes": 0,
   "observed_space_increase_kb": 0,
   "last_run_files": 0,
   "last_run_dirs": 0,
   "last_run_freed_kb": 0,
+  "last_run_freed_bytes": 0,
+  "last_run_space_delta_kb": 0,
+  "space_metric": "engine_reported_bytes",
   "last_clean_time": "尚未执行"
 }
 EOF_STATS
@@ -1005,6 +1027,7 @@ do_cleanup() {
     local result
     RUN_FREED_BYTES=0
     RUN_REMOVED=0
+    RUN_REMOVED_DIRS=0
 
     chmod 755 "$ENGINE" "$MODDIR/bin/MTClear" 2>/dev/null
 
@@ -1047,25 +1070,6 @@ do_cleanup() {
     clean_apk_packages
     clean_module_residues
 
-    # 旧版组件会自己更新计数；引擎按实际删除的文件数在它的基础上累加。
-    local mid_dirs mid_files after_dirs after_files
-    mid_dirs=$(counter_get "目录")
-    mid_files=$(counter_get "文件")
-    # Counter 文件缺失/损坏时保留清理前的值，避免统计回退
-    if [ ! -s "$COUNTER_FILE" ]; then
-        mid_dirs="$before_dirs"
-        mid_files="$before_files"
-    fi
-    after_dirs="$mid_dirs"
-    after_files=$((mid_files + RUN_REMOVED))
-    if [ "$RUN_REMOVED" -gt 0 ]; then counter_set "$after_dirs" "$after_files"; fi
-
-    local run_dirs run_files
-    run_dirs=$((after_dirs - before_dirs))
-    run_files=$((after_files - before_files))
-    [ "$run_dirs" -lt 0 ] && run_dirs=0
-    [ "$run_files" -lt 0 ] && run_files=0
-
     # 把本轮 Clear.log 新增的删除记录同步到历史明细
     local before_lines after_lines
     before_lines="${RUN_BEFORE_LINES:-0}"
@@ -1087,21 +1091,114 @@ do_cleanup() {
         done
     fi
 
+    local now_str
+    now_str=$(date '+%Y-%m-%d %H:%M:%S')
+    update_stats_from_run "$before_dirs" "$before_files" "$before_avail" "$now_str"
+    chmod 644 "$HISTORY_LOG" "$COUNTER_FILE" "$CLEAR_LOG" 2>/dev/null
+    # 清理完成并同步历史明细后再轮转，避免影响本轮日志差量解析；按 log_purge_size 配置决定阈值。
+    local log_limit_bytes=2097152
+    case "$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")" in
+        512K) log_limit_bytes=524288 ;;
+        1M)   log_limit_bytes=1048576 ;;
+        2M)   log_limit_bytes=2097152 ;;
+        5M)   log_limit_bytes=5242880 ;;
+        10M)  log_limit_bytes=10485760 ;;
+    esac
+    rotate_log_file "$CLEAR_LOG" "$log_limit_bytes"
+    rotate_log_file "$HISTORY_LOG" "$log_limit_bytes"
+    sync_module_status
+    printf '{"status":"ok","run_files":%s,"run_dirs":%s,"freed_bytes":%s,"freed_kb":%s,"time":"%s"}\n' "$RUN_RESULT_FILES" "$RUN_RESULT_DIRS" "$RUN_FREED_BYTES" "$RUN_RESULT_FREED_KB" "$now_str"
+}
+
+run_cleanup() {
+    if ! acquire_clean_lock; then
+        echo '{"status":"already_running"}'
+        return 0
+    fi
+    trap 'release_clean_lock' EXIT
+    trap 'release_clean_lock; exit 130' HUP INT TERM
+    # 记录清理前的日志行数，供历史明细同步使用
+    RUN_BEFORE_LINES=$(wc -l < "$CLEAR_LOG" 2>/dev/null | tr -d ' ')
+    case "$RUN_BEFORE_LINES" in ''|*[!0-9]*) RUN_BEFORE_LINES=0 ;; esac
+    do_cleanup "${1:-all}"
+    local rc=$?
+    release_clean_lock
+    trap - EXIT HUP INT TERM
+    return $rc
+}
+
+# 把引擎的一次结果计入本轮统计：$1=JSON $2=日志标签
+engine_accumulate() {
+    [ -n "$1" ] || return 0
+    case "$1" in *'"dry_run":true'*) return 0 ;; esac
+    cat_stats_apply "$1" "$2"
+    local freed_size total_bytes freed
+    freed_size=$(json_num "$1" freed_size)
+    total_bytes=$(json_num "$1" total_bytes)
+    freed=$(json_num "$1" freed_bytes)
+    if ! printf '%s' "$1" | grep -q '"freed_bytes"[[:space:]]*:[[:space:]]*[0-9]'; then
+        # 兼容尚未升级的引擎：名单摘要用 freed_size，一键清理摘要用 total_bytes。
+        if printf '%s' "$1" | grep -q '"total_bytes"[[:space:]]*:[[:space:]]*[0-9]'; then
+            freed="$total_bytes"
+        else
+            freed="$freed_size"
+        fi
+    fi
+    RUN_FREED_BYTES=$((RUN_FREED_BYTES + freed))
+    RUN_REMOVED=$((RUN_REMOVED + $(json_num "$1" removed)))
+    RUN_REMOVED_DIRS=$((RUN_REMOVED_DIRS + $(json_num "$1" removed_dirs)))
+    return 0
+}
+
+# 把一轮引擎清理的增量写入累计统计。调用方负责持锁，并先把结果计入 RUN_*。
+# $1=清理前目录累计 $2=清理前文件累计 $3=清理前可用 KB $4=完成时间
+update_stats_from_run() {
+    local before_dirs="$1" before_files="$2" before_avail="$3" now_str="$4"
+    local mid_dirs mid_files after_dirs after_files run_dirs run_files
+    # 每个 Counter 字段独立校验；缺失、非数字或损坏时回退对应清理前值。
+    if [ -s "$COUNTER_FILE" ] && grep -Eq '^目录=[0-9]+[[:space:]]*$' "$COUNTER_FILE" 2>/dev/null; then
+        mid_dirs=$(counter_get "目录")
+    else
+        mid_dirs="$before_dirs"
+    fi
+    if [ -s "$COUNTER_FILE" ] && grep -Eq '^文件=[0-9]+[[:space:]]*$' "$COUNTER_FILE" 2>/dev/null; then
+        mid_files=$(counter_get "文件")
+    else
+        mid_files="$before_files"
+    fi
+    after_dirs=$((mid_dirs + RUN_REMOVED_DIRS))
+    after_files=$((mid_files + RUN_REMOVED))
+    if [ "$RUN_REMOVED_DIRS" -gt 0 ] || [ "$RUN_REMOVED" -gt 0 ]; then
+        counter_set "$after_dirs" "$after_files"
+    fi
+    run_dirs=$((after_dirs - before_dirs))
+    run_files=$((after_files - before_files))
+    [ "$run_dirs" -lt 0 ] && run_dirs=0
+    [ "$run_files" -lt 0 ] && run_files=0
+    RUN_RESULT_DIRS="$run_dirs"
+    RUN_RESULT_FILES="$run_files"
+
     local after_avail freed_kb
-    after_avail=$(df -k /data 2>/dev/null | tail -n1 | awk '{print $4}')
+    after_avail=$(df -Pk /data 2>/dev/null | awk 'NR==2{print $4}')
     case "$after_avail" in ''|*[!0-9]*) after_avail="$before_avail" ;; esac
-    # df 差值只表示 /data 可用空间的变化，不能归因于本模块；实际释放量以引擎汇报为准。
+    # df 只用于观察空间趋势，不归因、不计入实际释放量。
     freed_kb=$((after_avail - before_avail))
     [ "$freed_kb" -lt 0 ] && freed_kb=0
+    RUN_RESULT_FREED_KB="$freed_kb"
 
-    local prev_runs prev_freed prev_bytes total_runs total_freed_kb total_bytes now_str
+    local prev_runs prev_freed prev_bytes total_runs total_freed_kb total_bytes
     prev_runs=$(stats_field "total_runs" 0)
     prev_freed=$(stats_field "total_freed_kb" 0)
-    prev_bytes=$(stats_field "total_freed_bytes" 0)
+    if stats_has_field "total_freed_bytes"; then
+        prev_bytes=$(stats_field "total_freed_bytes" 0)
+    else
+        # v5.3.0 初始化的旧文件缺少字节字段。类别累计一直记录实际释放量，
+        # 此时用它补齐历史；已有字段（包括合法的 0）绝不覆盖，避免重复累计。
+        prev_bytes=$(cat_stats_total_bytes)
+    fi
     total_runs=$((prev_runs + 1))
     total_freed_kb=$((prev_freed + freed_kb))
     total_bytes=$((prev_bytes + RUN_FREED_BYTES))
-    now_str=$(date '+%Y-%m-%d %H:%M:%S')
 
     local stats_tmp="$STATS_JSON.tmp.$$"
     cat > "$stats_tmp" <<EOF_STATS2
@@ -1127,46 +1224,6 @@ EOF_STATS2
     else
         rm -f "$stats_tmp"
     fi
-    chmod 644 "$HISTORY_LOG" "$COUNTER_FILE" "$CLEAR_LOG" 2>/dev/null
-    # 清理完成并同步历史明细后再轮转，避免影响本轮日志差量解析；按 log_purge_size 配置决定阈值。
-    local log_limit_bytes=2097152
-    case "$(get_conf_val "log_purge_size" "$MAIN_CONF" "2M")" in
-        512K) log_limit_bytes=524288 ;;
-        1M)   log_limit_bytes=1048576 ;;
-        2M)   log_limit_bytes=2097152 ;;
-        5M)   log_limit_bytes=5242880 ;;
-        10M)  log_limit_bytes=10485760 ;;
-    esac
-    rotate_log_file "$CLEAR_LOG" "$log_limit_bytes"
-    rotate_log_file "$HISTORY_LOG" "$log_limit_bytes"
-    sync_module_status
-    printf '{"status":"ok","run_files":%s,"run_dirs":%s,"freed_bytes":%s,"freed_kb":%s,"time":"%s"}\n' "$run_files" "$run_dirs" "$RUN_FREED_BYTES" "$freed_kb" "$now_str"
-}
-
-run_cleanup() {
-    if ! acquire_clean_lock; then
-        echo '{"status":"already_running"}'
-        return 0
-    fi
-    trap 'release_clean_lock' EXIT
-    trap 'release_clean_lock; exit 130' HUP INT TERM
-    # 记录清理前的日志行数，供历史明细同步使用
-    RUN_BEFORE_LINES=$(wc -l < "$CLEAR_LOG" 2>/dev/null | tr -d ' ')
-    case "$RUN_BEFORE_LINES" in ''|*[!0-9]*) RUN_BEFORE_LINES=0 ;; esac
-    do_cleanup "${1:-all}"
-    local rc=$?
-    release_clean_lock
-    trap - EXIT HUP INT TERM
-    return $rc
-}
-
-# 把引擎的一次结果计入本轮统计：$1=JSON $2=日志标签
-engine_accumulate() {
-    [ -n "$1" ] || return 0
-    cat_stats_apply "$1" "$2"
-    RUN_FREED_BYTES=$((RUN_FREED_BYTES + $(json_num "$1" freed_size) + $(json_num "$1" total_bytes)))
-    RUN_REMOVED=$((RUN_REMOVED + $(json_num "$1" removed)))
-    return 0
 }
 
 # 重新应用定时设置（WebUI 保存定时后调用）：执行模块目录里的调度脚本。
@@ -1184,7 +1241,7 @@ apply_schedule_cmd() {
 
 # MT 管理器进入前台时由 MTClear 入口调用：用引擎执行 MT 名单。
 mt_list_engine() {
-    local result
+    local result before_dirs before_files before_avail now_str
     init_env
     if ! acquire_clean_lock; then
         echo '{"ok":false,"error":"already_running"}'
@@ -1192,10 +1249,23 @@ mt_list_engine() {
     fi
     trap 'release_clean_lock' EXIT
     trap 'release_clean_lock; exit 130' HUP INT TERM
+    before_dirs=$(counter_get "目录")
+    before_files=$(counter_get "文件")
+    before_avail=$(df -Pk /data 2>/dev/null | awk 'NR==2{print $4}')
+    case "$before_avail" in ''|*[!0-9]*) before_avail=0 ;; esac
+    RUN_FREED_BYTES=0
+    RUN_REMOVED=0
+    RUN_REMOVED_DIRS=0
     result=$(engine_lists apply mtlist)
-    engine_accumulate "$result" "MT名单"
     printf '%s\n' "$result"
-    if [ "$RUN_REMOVED" -gt 0 ]; then counter_set "$(counter_get "目录")" "$(( $(counter_get "文件") + RUN_REMOVED ))"; fi
+    case "$result" in
+        *'"ok":true'*'"dry_run":false'*)
+            engine_accumulate "$result" "MT名单"
+            now_str=$(date '+%Y-%m-%d %H:%M:%S')
+            update_stats_from_run "$before_dirs" "$before_files" "$before_avail" "$now_str"
+            sync_module_status
+            ;;
+    esac
     release_clean_lock
     trap - EXIT HUP INT TERM
     return 0
@@ -1436,7 +1506,13 @@ get_status_json() {
     total_runs=$(stats_field "total_runs" 0)
     total_freed_kb=$(stats_field "total_freed_kb" 0)
     observed_space_increase_kb=$(stats_field "observed_space_increase_kb" 0)
-    total_freed_bytes=$(stats_field "total_freed_bytes" 0)
+    if stats_has_field "total_freed_bytes"; then
+        total_freed_bytes=$(stats_field "total_freed_bytes" 0)
+    else
+        # 旧版 Stats.json 没有该字段。按类别累计的实际字节补齐展示；
+        # 下次清理会把这个值连同新增量写回 Stats.json。
+        total_freed_bytes=$(cat_stats_total_bytes)
+    fi
     last_run_freed_bytes=$(stats_field "last_run_freed_bytes" 0)
     freed_by_category=$(cat_stats_json)
     last_run_files=$(stats_field "last_run_files" 0)
@@ -1725,12 +1801,14 @@ reset_stats() {
   "total_dirs": 0,
   "total_runs": 0,
   "total_freed_kb": 0,
+  "total_freed_bytes": 0,
   "observed_space_increase_kb": 0,
   "last_run_files": 0,
   "last_run_dirs": 0,
   "last_run_freed_kb": 0,
+  "last_run_freed_bytes": 0,
   "last_run_space_delta_kb": 0,
-  "space_metric": "filesystem_available_delta",
+  "space_metric": "engine_reported_bytes",
   "last_clean_time": "已重置"
 }
 EOF_RST
@@ -1913,13 +1991,33 @@ clean_scan() {
     trap 'release_clean_lock' EXIT
     trap 'release_clean_lock; exit 130' HUP INT TERM
     local apply_flag="" ds_flag="" rc tiers="${3:-basic}"
+    local before_dirs before_files before_avail raw now_str
     [ "$mode" = "apply" ] && apply_flag="--apply"
     [ "$(get_conf_val data_saver_mode "$MAIN_CONF" "false")" = "true" ] && ds_flag="--data-saver"
     case "$tiers" in basic|deep|special|basic,deep) ;; *) tiers=basic ;; esac
-    "$eng" clean $apply_flag $ds_flag --tier "$tiers" \
+    before_dirs=$(counter_get "目录")
+    before_files=$(counter_get "文件")
+    before_avail=$(df -Pk /data 2>/dev/null | awk 'NR==2{print $4}')
+    case "$before_avail" in ''|*[!0-9]*) before_avail=0 ;; esac
+    RUN_FREED_BYTES=0
+    RUN_REMOVED=0
+    RUN_REMOVED_DIRS=0
+    raw=$("$eng" clean $apply_flag $ds_flag --tier "$tiers" \
         --rules "$MODDIR/engine/rules/system_paths.conf" \
-        --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST"
+        --deep-rules "$DEEP_RULES" --whitelist "$WHITELIST")
     rc=$?
+    printf '%s\n' "$raw"
+    if [ "$mode" = "apply" ] && [ "$rc" -eq 0 ]; then
+        case "$raw" in
+            *'"ok":true'*'"dry_run":false'*)
+                # 定向清理同样会真实删除文件，必须计入累计统计。
+                engine_accumulate "$raw" "定向清理"
+                now_str=$(date '+%Y-%m-%d %H:%M:%S')
+                update_stats_from_run "$before_dirs" "$before_files" "$before_avail" "$now_str"
+                sync_module_status
+                ;;
+        esac
+    fi
     release_clean_lock
     trap - EXIT HUP INT TERM
     return "$rc"

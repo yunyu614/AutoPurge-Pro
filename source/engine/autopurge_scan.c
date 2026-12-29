@@ -57,7 +57,7 @@
 #define MAX_APPS 4096
 #define PKG_LEN 160
 #define PATH_LEN 512
-#define VERSION "5.3.0"
+#define VERSION "5.3.1"
 
 typedef struct {
     char pkg[PKG_LEN];
@@ -1431,7 +1431,7 @@ static int path_is_allowed(const char *path) {
  * unlinkat 相对已打开的父目录操作，避免拼接路径产生的 TOCTOU 窗口。
  * 仅清空已打开目录，不跟随任何符号链接。
  * cutoff 非 0 时保留修改时间不早于 cutoff 的文件；因此没能清空的子目录不算失败。 */
-static uint64_t clear_dir_fd(int dirfd, dev_t root_dev, int *removed, int *failed, int *kept, time_t cutoff, int depth) {
+static uint64_t clear_dir_fd(int dirfd, dev_t root_dev, int *removed, int *removed_dirs, int *failed, int *kept, time_t cutoff, int depth) {
     int scanfd;
     DIR *d;
     uint64_t freed = 0;
@@ -1468,11 +1468,10 @@ static uint64_t clear_dir_fd(int dirfd, dev_t root_dev, int *removed, int *faile
                 (*failed)++;
                 continue;
             }
-            freed += clear_dir_fd(childfd, root_dev, removed, failed, kept, cutoff, depth + 1);
+            freed += clear_dir_fd(childfd, root_dev, removed, removed_dirs, failed, kept, cutoff, depth + 1);
             close(childfd);
-            if (unlinkat(dirfd, e->d_name, AT_REMOVEDIR) != 0) {
-                if (!cutoff || (errno != ENOTEMPTY && errno != EEXIST)) (*failed)++;
-            }
+            if (unlinkat(dirfd, e->d_name, AT_REMOVEDIR) == 0) (*removed_dirs)++;
+            else if (!cutoff || (errno != ENOTEMPTY && errno != EEXIST)) (*failed)++;
         } else if (S_ISREG(st.st_mode)) {
             if (cutoff && st.st_mtime >= cutoff) { (*kept)++; continue; }
             if (unlinkat(dirfd, e->d_name, 0) == 0) {
@@ -1542,7 +1541,7 @@ static int open_dir_nofollow_path(const char *path) {
 }
 
 /* 清空目录内容并保留目录本身。cutoff 为时间界限，0 表示全部清空。 */
-static uint64_t clear_dir_contents_age(const char *path, time_t cutoff, int *removed, int *kept, int *failed) {
+static uint64_t clear_dir_contents_age(const char *path, time_t cutoff, int *removed, int *removed_dirs, int *kept, int *failed) {
     int fd = open_dir_nofollow_path(path);
     struct stat opened;
     uint64_t freed;
@@ -1552,7 +1551,7 @@ static uint64_t clear_dir_contents_age(const char *path, time_t cutoff, int *rem
         (*failed)++;
         return 0;
     }
-    freed = clear_dir_fd(fd, opened.st_dev, removed, failed, kept, cutoff, 0);
+    freed = clear_dir_fd(fd, opened.st_dev, removed, removed_dirs, failed, kept, cutoff, 0);
     close(fd);
     return freed;
 }
@@ -2337,10 +2336,10 @@ typedef struct {
     const char *category;
     const char *desc;
     uint64_t freed;
-    int removed, kept, failed;
+    int removed, removed_dirs, kept, failed;
 } CleanResult;
 
-static int g_run_rejected = 0, g_run_items = 0, g_run_failed = 0, g_run_removed = 0;
+static int g_run_rejected = 0, g_run_items = 0, g_run_failed = 0, g_run_removed = 0, g_run_removed_dirs = 0;
 static uint64_t g_run_total = 0;
 
 static void runclean_accum(const CleanResult *res) {
@@ -2354,6 +2353,7 @@ static void runclean_accum(const CleanResult *res) {
     g_run_items++;
     g_run_total += res->freed;
     g_run_removed += res->removed;
+    g_run_removed_dirs += res->removed_dirs;
     if (!strcmp(res->status, "partial")) { c->failed++; g_run_failed++; }
 }
 
@@ -2496,13 +2496,16 @@ static int clean_one(const char *raw_line, int apply, uint64_t known_size, Clean
         return 0;
     }
     {
-        int removed = 0, failed = 0, kept = 0;
+        int removed = 0, removed_dirs = 0, failed = 0, kept = 0;
         uint64_t freed;
         if (S_ISDIR(st.st_mode)) {
-            freed = clear_dir_contents_age(line, cutoff, &removed, &kept, &failed);
+            freed = clear_dir_contents_age(line, cutoff, &removed, &removed_dirs, &kept, &failed);
             /* 规则标明 remove，或这是已卸载应用的残留目录：清空后连目录本身一起删除。 */
             if ((rule && rule->remove) || !strcmp(res->category, "leftover")) {
-                if (failed == 0 && kept == 0 && unlink_emptied_dir_nofollow(line) != 0) failed++;
+                if (failed == 0 && kept == 0) {
+                    if (unlink_emptied_dir_nofollow(line) == 0) removed_dirs++;
+                    else failed++;
+                }
             }
         } else {
             freed = 0;
@@ -2510,6 +2513,7 @@ static int clean_one(const char *raw_line, int apply, uint64_t known_size, Clean
             else if (!kept) removed = 1;
         }
         res->removed = removed;
+        res->removed_dirs = removed_dirs;
         res->kept = kept;
         res->failed = failed;
         res->freed = freed;
@@ -2522,8 +2526,9 @@ static int clean_one(const char *raw_line, int apply, uint64_t known_size, Clean
 static int cmd_clean(int apply) {
     char line[PATH_LEN * 2];
     time_t started = time(NULL);
-    int first = 1, ok_count = 0, fail_count = 0, skip_count = 0;
+    int first = 1, ok_count = 0, fail_count = 0, skip_count = 0, total_removed = 0;
     uint64_t total_freed = 0;
+    int total_removed_dirs = 0;
     /* 加载应用清单以支持 --skip-running 及深度规则的运行状态判断；沙箱测试缺少 packages.list 时不阻断执行 */
     load_packages();
     printf("{\"ok\":true,\"dry_run\":%s,\"results\":[", apply ? "false" : "true");
@@ -2546,17 +2551,19 @@ static int cmd_clean(int apply) {
             continue;
         }
         total_freed += res.freed;
+        total_removed += res.removed;
+        total_removed_dirs += res.removed_dirs;
         if (!strcmp(res.status, "would_delete")) {
             printf(",\"status\":\"would_delete\",\"size\":%llu}", (unsigned long long)res.freed);
             continue;
         }
         if (!strcmp(res.status, "deleted")) ok_count++;
         else fail_count++;
-        printf(",\"status\":\"%s\",\"size\":%llu,\"removed\":%d,\"kept\":%d,\"failed\":%d}",
-               res.status, (unsigned long long)res.freed, res.removed, res.kept, res.failed);
+        printf(",\"status\":\"%s\",\"size\":%llu,\"removed\":%d,\"removed_dirs\":%d,\"kept\":%d,\"failed\":%d}",
+               res.status, (unsigned long long)res.freed, res.removed, res.removed_dirs, res.kept, res.failed);
     }
-    printf("],\"deleted\":%d,\"failed\":%d,\"rejected\":%d,\"freed_size\":%llu,\"elapsed_ms\":%lld}\n",
-           ok_count, fail_count, skip_count, (unsigned long long)total_freed,
+    printf("],\"deleted\":%d,\"failed\":%d,\"rejected\":%d,\"freed_size\":%llu,\"freed_bytes\":%llu,\"removed\":%d,\"removed_dirs\":%d,\"elapsed_ms\":%lld}\n",
+           ok_count, fail_count, skip_count, (unsigned long long)total_freed, (unsigned long long)total_freed, total_removed, total_removed_dirs,
            (long long)(time(NULL) - started) * 1000);
     return 0;
 }
@@ -2647,7 +2654,7 @@ static int cmd_deep(int tiers, long min_bytes, int limit, int offset, const char
 /* 名单执行：把黑名单 / MT 名单交给引擎。不加 --apply 时只列出命中项和大小。 */
 static int cmd_lists(int apply, const char * const files[], const char * const categories[], int nlists,
                      const char *whitelist_file, int limit) {
-    int i, emitted = 0, blocked = 0, rejected = 0, failed = 0, removed = 0;
+    int i, emitted = 0, blocked = 0, rejected = 0, failed = 0, removed = 0, removed_dirs = 0;
     uint64_t total = 0, freed_total = 0;
     if (load_packages() < 0) return 2;
     load_whitelist(whitelist_file);
@@ -2688,6 +2695,7 @@ static int cmd_lists(int apply, const char * const files[], const char * const c
             else {
                 freed_total += res.freed;
                 removed += res.removed;
+                removed_dirs += res.removed_dirs;
                 cat_stat(r->category)->count++;
                 cat_stat(r->category)->bytes += res.freed;
                 if (strcmp(status, "deleted")) { failed++; cat_stat(r->category)->failed++; }
@@ -2704,8 +2712,8 @@ static int cmd_lists(int apply, const char * const files[], const char * const c
             emitted++;
         }
     }
-    printf("],\"shown\":%d,\"blocked\":%d,\"rejected\":%d,\"failed\":%d,\"total_size\":%llu,\"freed_size\":%llu,\"removed\":%d",
-           emitted, blocked, rejected, failed, (unsigned long long)total, (unsigned long long)freed_total, removed);
+    printf("],\"shown\":%d,\"blocked\":%d,\"rejected\":%d,\"failed\":%d,\"total_size\":%llu,\"freed_size\":%llu,\"freed_bytes\":%llu,\"removed\":%d,\"removed_dirs\":%d",
+           emitted, blocked, rejected, failed, (unsigned long long)total, (unsigned long long)freed_total, (unsigned long long)freed_total, removed, removed_dirs);
     print_cat_stats("categories", 1);
     printf("}\n");
     return 0;
@@ -2728,7 +2736,7 @@ static int cmd_runclean(int apply, int tiers, const char *deep_rules_file, const
     detect_vendor(vendor, sizeof(vendor));
     if (load_rules(rules_file, vendor) < 0) { fprintf(stderr, "ERR load system rules\n"); return 2; }
     g_cat_count = 0;
-    g_run_rejected = g_run_items = g_run_failed = g_run_removed = 0;
+    g_run_rejected = g_run_items = g_run_failed = g_run_removed = g_run_removed_dirs = 0;
     g_run_total = 0;
 
     /* 1. 应用缓存 */
@@ -2785,8 +2793,8 @@ static int cmd_runclean(int apply, int tiers, const char *deep_rules_file, const
     }
     printf("{\"ok\":true,\"dry_run\":%s", apply ? "false" : "true");
     print_cat_stats("categories", 1);
-    printf(",\"total_items\":%d,\"total_bytes\":%llu,\"removed\":%d,\"rejected\":%d,\"failed\":%d,\"cache_truncated\":%s,\"deep_truncated\":%s,\"elapsed_ms\":%lld}\n",
-           g_run_items, (unsigned long long)g_run_total, g_run_removed, g_run_rejected, g_run_failed,
+    printf(",\"total_items\":%d,\"total_bytes\":%llu,\"freed_bytes\":%llu,\"removed\":%d,\"removed_dirs\":%d,\"rejected\":%d,\"failed\":%d,\"cache_truncated\":%s,\"deep_truncated\":%s,\"elapsed_ms\":%lld}\n",
+           g_run_items, (unsigned long long)g_run_total, (unsigned long long)g_run_total, g_run_removed, g_run_removed_dirs, g_run_rejected, g_run_failed,
            g_tree_truncated ? "true" : "false", g_deep_truncated ? "true" : "false",
            (long long)(time(NULL) - started) * 1000);
     return 0;
@@ -3916,7 +3924,7 @@ static int cmd_quarantine(const char *action, const char *qdir, const char *arg,
                 char entry_dir[PATH_LEN * 2], meta[PATH_LEN * 2], mline[PATH_LEN * 2 + 128];
                 long long ts = 0;
                 unsigned long long sz = 0;
-                int removed = 0, kept = 0, failed = 0;
+                int removed = 0, removed_dirs = 0, kept = 0, failed = 0;
                 if (!valid_qid(e->d_name)) continue;
                 if (arg && *arg && strcmp(e->d_name, arg) != 0) continue;
                 snprintf(entry_dir, sizeof(entry_dir), "%s/%s", qroot, e->d_name);
@@ -3928,7 +3936,7 @@ static int cmd_quarantine(const char *action, const char *qdir, const char *arg,
                 }
                 if (mf) fclose(mf);
                 if (!arg && days > 0 && ts > 0 && (now - (time_t)ts) < (time_t)days * 86400) continue;
-                clear_dir_contents_age(entry_dir, 0, &removed, &kept, &failed);
+                clear_dir_contents_age(entry_dir, 0, &removed, &removed_dirs, &kept, &failed);
                 if (failed == 0 && unlink_emptied_dir_nofollow(entry_dir) == 0) {
                     purged++;
                     freed += sz;

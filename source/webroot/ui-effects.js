@@ -1,52 +1,79 @@
-/* AutoPurge Pro UI Effects (v5.3.0) */
+/* AutoPurge Pro UI Effects (v5.3.1)
+ *
+ * Text is application data, never an animation buffer. app.js writes the exact
+ * result immediately; decorative motion may only touch opacity/position of
+ * separate layers. In particular, never feed an animated number back into
+ * MutationObserver or interpolate accounting totals in the DOM.
+ */
 (function () {
-  var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var rafMap = new WeakMap();
+  "use strict";
 
-  function parseValue(txt) {
-    var m = String(txt || "").trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*(.*)$/);
-    if (!m) return null;
-    var num = parseFloat(m[1]);
-    if (!isFinite(num)) return null;
-    var dec = (m[1].split(".")[1] || "").length;
-    return { num: num, unit: m[2] || "", dec: dec };
+  var motion = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : { matches: false };
+  var lastFade = typeof WeakMap === "function" ? new WeakMap() : null;
+
+  function moveTabIndicator() {
+    var bar = document.querySelector(".tab-bar");
+    if (!bar) return;
+    var tabs = Array.prototype.slice.call(bar.querySelectorAll(".tab"));
+    var i = tabs.findIndex(function (tab) { return tab.classList.contains("active"); });
+    bar.style.setProperty("--tab-i", String(Math.max(0, i)));
   }
 
-  function animateMetric(el, prevText, nextText) {
-    if (reduced) return;
-    var a = parseValue(prevText);
-    var b = parseValue(nextText);
-    if (!a || !b || a.unit !== b.unit || a.num === b.num) return;
-    var oldRaf = rafMap.get(el);
-    if (oldRaf) cancelAnimationFrame(oldRaf);
-    var start = performance.now();
-    var dur = 360;
-    function step(now) {
-      var p = Math.min(1, (now - start) / dur);
-      var eased = 1 - Math.pow(1 - p, 3);
-      var cur = a.num + (b.num - a.num) * eased;
-      el.textContent = cur.toFixed(b.dec) + (b.unit ? " " + b.unit : "");
-      if (p < 1) {
-        rafMap.set(el, requestAnimationFrame(step));
-      } else {
-        el.textContent = nextText;
-        rafMap.delete(el);
-      }
-    }
-    rafMap.set(el, requestAnimationFrame(step));
-  }
-
-  document.addEventListener("DOMContentLoaded", function () {
-    document.querySelectorAll(".metric-value").forEach(function (el) {
-      el.setAttribute("data-ap-shown", el.textContent || "");
-      var obs = new MutationObserver(function () {
-        var next = el.textContent || "";
-        var prev = el.getAttribute("data-ap-shown") || "";
-        if (next === prev) return;
-        el.setAttribute("data-ap-shown", next);
-        animateMetric(el, prev, next);
+  function initTabs() {
+    var bar = document.querySelector(".tab-bar");
+    if (!bar) return;
+    moveTabIndicator();
+    if (typeof MutationObserver === "function") {
+      // switchPage() updates the active classes; CSS owns the indicator motion.
+      new MutationObserver(moveTabIndicator).observe(bar, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class"]
       });
-      obs.observe(el, { childList: true, characterData: true, subtree: true });
+    }
+  }
+
+  function emphasize(el) {
+    if (motion.matches || !lastFade || !el || typeof el.animate !== "function") return;
+    var previous = lastFade.get(el);
+    if (previous) previous.cancel();
+    // A short fade draws attention to the new value without changing its text,
+    // width or layout. The final text is already present when this starts.
+    var fade = el.animate(
+      [{ opacity: 0.45 }, { opacity: 1 }],
+      { duration: 220, easing: "ease-out" }
+    );
+    lastFade.set(el, fade);
+  }
+
+  function initMetricFades() {
+    if (typeof MutationObserver !== "function") return;
+    var shown = typeof WeakMap === "function" ? new WeakMap() : null;
+    document.querySelectorAll("#page-overview .metric-value").forEach(function (el) {
+      if (shown) shown.set(el, el.textContent || "");
+      // Observe only text replacements made by app.js. This callback never
+      // writes to the observed elements, so it cannot trigger itself.
+      new MutationObserver(function () {
+        var next = el.textContent || "";
+        if (shown) {
+          if (shown.get(el) === next) return;
+          shown.set(el, next);
+        }
+        emphasize(el);
+      }).observe(el, { childList: true });
     });
-  });
+  }
+
+  function init() {
+    initTabs();
+    initMetricFades();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
 })();

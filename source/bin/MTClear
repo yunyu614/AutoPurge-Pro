@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro MT 名单入口（v5.3.0：全部由原生引擎执行，不再保留旧版无保护回退）
+# AutoPurge Pro MT 名单入口（v5.3.1：全部由原生引擎执行，不再保留旧版无保护回退）
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
 

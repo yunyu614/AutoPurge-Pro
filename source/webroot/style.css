@@ -32,7 +32,7 @@
   --hero-b: var(--accent-2);
   --shadow-card: 0 1px 2px rgba(22, 30, 50, 0.04), 0 12px 32px -16px rgba(22, 30, 50, 0.16);
   --shadow-float: 0 18px 44px -16px rgba(22, 30, 50, 0.3), 0 2px 8px rgba(22, 30, 50, 0.06);
-  --glass: rgba(255, 255, 255, 0.6);
+  --chrome: #ffffff;
   --glass-line: rgba(255, 255, 255, 0.7);
   --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 18px 44px -16px rgba(22, 30, 50, 0.32), 0 2px 8px rgba(22, 30, 50, 0.06);
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
@@ -86,7 +86,7 @@
   --hero-b: #6550cf;
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.035);
   --shadow-float: 0 18px 44px -14px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.04);
-  --glass: rgba(20, 21, 27, 0.62);
+  --chrome: #18191f;
   --glass-line: rgba(255, 255, 255, 0.1);
   --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 18px 44px -14px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.03);
 }
@@ -158,9 +158,7 @@ a { color: var(--accent-ink); }
   justify-content: space-between;
   gap: 12px;
   padding: 10px max(16px, calc((100% - 760px) / 2 + 16px));
-  background: var(--glass);
-  backdrop-filter: saturate(180%) blur(22px);
-  -webkit-backdrop-filter: saturate(180%) blur(22px);
+  background: var(--chrome);
   border-bottom: 1px solid var(--glass-line);
   box-shadow: 0 1px 14px -10px rgba(22, 30, 50, 0.28);
 }
@@ -1095,9 +1093,7 @@ a { color: var(--accent-ink); }
   padding: 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--glass);
-  backdrop-filter: saturate(180%) blur(28px);
-  -webkit-backdrop-filter: saturate(180%) blur(28px);
+  background: var(--chrome);
   box-shadow: var(--glass-shadow);
 }
 /* 指示条在四个标签之间滑动，位置由 ui-effects.js 写入 --tab-i */
@@ -1149,9 +1145,7 @@ min-height: 52px;
   max-width: 86vw;
   padding: 12px 20px;
   border-radius: 16px;
-  background: var(--glass);
-  backdrop-filter: saturate(180%) blur(22px);
-  -webkit-backdrop-filter: saturate(180%) blur(22px);
+  background: var(--chrome);
   border: 1px solid var(--glass-line);
   color: var(--text);
   font-size: 14px;
@@ -1418,7 +1412,7 @@ min-height: 52px;
   .mine-links { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  * { animation: none !important; transition: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 /* ---------- WebView hardening for Mine shortcuts and package rows ---------- */
