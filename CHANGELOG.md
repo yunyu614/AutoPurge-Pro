@@ -1,8 +1,23 @@
 # AutoPurge Pro 更新记录
 
-当前发布基线：**v5.3.2 · VersionCode 5320 · 模块 ID `Clear_Rubbish`**。
+当前发布基线：**v5.3.3 · VersionCode 5330 · 模块 ID `Clear_Rubbish`**。
 
 本文件同时作为 KernelSU Release 的更新说明来源。实际安装版本以 ZIP 根目录中的 `module.prop` 为准。
+
+## v5.3.3
+
+### 白名单全链路修复与隐私隐藏目录硬保护
+
+- **修复大文件（`storage`）与重复文件（`duplicates`）扫描绕过白名单**：扫描阶段正式接入 `--whitelist`，自动过滤白名单路径与模块自身 `.autopurge_quarantine` 隔离区。
+- **修复 4 种白名单常见写法静默失效**：自动裁剪行尾空格、规范化末尾 `/*` 通配符、修复 `/` 根目录前缀匹配，并支持直接填写共享存储根目录隐藏文件夹名（如 `.neoplayer_private`）。
+- **新增共享存储根目录隐藏隐私目录硬保护**：默认保护 `/data/media/0/` 下所有 `.xxx` 隐藏目录（如 `.neoplayer_private`、各类隐私保险箱与 `.autopurge_quarantine`），未加白也不会被手动文件或空文件清理误伤。
+- **补齐 APK 自动清理与系统规则清理的白名单复核**：`clean_apk_packages()` 与 `clean_one()` 系统规则分支均严格遵守 `白名单.conf`。
+
+### 安全隔离区打通与跨 Root/ROM 兼容性升级
+
+- **打通 WebUI「安全隔离区（可恢复回收站）」**：开启 `quarantine_enabled` 后，大文件、重复文件、卸载残留与专项清理的手动操作均先移入隔离区保留可恢复，不再直接永久删除。
+- **移除 WebUI 对 `nohup` 的强依赖**：清理后台任务与 `Timing_Settings.sh` 的 `crond` 统一改用 POSIX 原生 `trap '' HUP`，完整兼容无 BusyBox 的 KernelSU Next / APatch / 精简 ROM，并补齐常见 BusyBox 与 APatch/MMRL 模块路径探测。
+- **修复安装向导与日志轮转边界问题**：修复无 `getevent`/静默刷入时音量键向导误将默认开关全部关闭的 Bug；修复 `log_purge_size=5MB` 单位不匹配导致二次截断的问题；`auto_trigger.sh` 优先读轻量背光节点并兼容多厂商电池温度节点。
 
 ## v5.3.2
 
