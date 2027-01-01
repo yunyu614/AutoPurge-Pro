@@ -15,17 +15,25 @@
 ```sh
 # Shell 语法。CI 使用 dash，设备上运行的是 Android 自带的 mksh
 find source -type f \( -name '*.sh' -o -name 'Main.sh' -o -name 'service.sh' -o -name 'action.sh' \
-  -o -path 'source/Service_Config/Service_*' \) -exec sh -n {} \;
+  -o -path 'source/bin/MTClear' \) -exec sh -n {} \;
 
 # WebUI 语法
 node --check source/webroot/app.js
 node --check source/webroot/ui-effects.js
 
-# 引擎的主机编译检查
-cc -O2 -Wall -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
+# 引擎的主机编译检查（-Werror 会阻止警告进入主干）
+cc -O2 -Wall -Wextra -Werror -o /tmp/autopurge_scan_check source/engine/autopurge_scan.c
 
 # 引擎行为测试。需要 root，会临时创建并删除 /data 下的测试目录，不能在真机上运行
 sh tests/engine_tests.sh /tmp/autopurge_scan_check
+
+# 控制脚本回归和规则 lint
+sh tests/shell_tests.sh
+python3 tests/rules_lint.py
+
+# WebUI 回归（首次需要安装测试依赖）
+npm ci --prefix tests/ui
+node tests/ui_tests.mjs
 ```
 
 `tests/ksu_package_check.py` 用于检查构建出的安装包，需要 Python 的 PyYAML：
@@ -35,7 +43,7 @@ sh tests/engine_tests.sh /tmp/autopurge_scan_check
 python3 tests/ksu_package_check.py /tmp/AutoPurge_Pro.zip module.yaml
 ```
 
-CI 运行相同的检查，另外在临时目录中测试清理任务的互斥、名单的迁移规则和调度的参数校验，并用 Android NDK 重新构建 ARM64 引擎。在真机上验证删除行为时，可以使用 `tests/device_engine_test.sh`，它只在沙箱目录里创建和删除文件。
+CI 运行相同的检查，并用 Android NDK 重新构建 ARM64 引擎、检查 Bionic 链接与 PT_TLS 对齐，再执行安装包规则检查。在真机上验证删除行为时，可以使用 `tests/device_engine_test.sh`，它只在沙箱目录里创建和删除文件。
 
 ## 改动原则
 

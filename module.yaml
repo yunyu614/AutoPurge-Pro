@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: Clear_Rubbish
 name: AutoPurge Pro
-summary: Android ARM64 纯开源 Root 清理与存储管理模块，提供一键清理、省流模式、可恢复安全隔离区、微信/QQ/Telegram 专项清理、目录钻取与趋势分析、电量温控感知调度与 WebUI 管理。
+summary: Android ARM64 源码公开（非商业许可）的 Root 清理与存储管理模块，提供一键清理、省流模式、可恢复安全隔离区、微信/QQ/Telegram 专项清理、目录钻取与趋势分析、电量温控感知调度与 WebUI 管理。
 description: MODULE_DESCRIPTION.md
 homepage: https://github.com/yunyu614/AutoPurge-Pro
 support: https://github.com/yunyu614/AutoPurge-Pro/issues

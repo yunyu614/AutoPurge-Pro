@@ -7,3 +7,6 @@
 /dist/
 *.o
 __pycache__/
+
+# WebUI 测试依赖
+tests/ui/node_modules/

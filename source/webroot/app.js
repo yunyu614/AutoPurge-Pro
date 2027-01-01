@@ -57,6 +57,7 @@ const STATE = {
   apps: [],
   cache: [],
   cacheAll: [],
+  cacheIndex: new Map(),
   cacheTotal: 0,
   cacheShown: 0,
   cacheHasMore: false,
@@ -103,38 +104,50 @@ function newTierState() {
 }
 
 /* ---------- 桥接 ---------- */
+/* KernelSU 官方 WebUI 桥：exec(command, options, callback)，moduleInfo() 返回 JSON 字符串。
+ * APatch 提供 KernelSU 兼容桥；MMRL 只在用户主动启用其高级 API 时才提供兼容执行入口，
+ * 这里不做未经确认的全局对象猜测，未连接时明确显示“预览模式”。 */
+function readBridgeModuleDir(obj) {
+  try {
+    if (obj && obj.info && obj.info.moduleDir) {
+      return String(obj.info.moduleDir).replace(/\/+$/, "");
+    }
+    if (obj && typeof obj.moduleInfo === "function") {
+      let info = obj.moduleInfo();
+      if (typeof info === "string") info = JSON.parse(info);
+      if (info && info.moduleDir) return String(info.moduleDir).replace(/\/+$/, "");
+    }
+  } catch (_) {}
+  return "";
+}
+
+function attachBridge(obj, name) {
+  Bridge.obj = obj;
+  Bridge.ready = true;
+  Bridge.name = name;
+  const dir = readBridgeModuleDir(obj);
+  if (dir) {
+    MODDIR = dir;
+    CTL_SCRIPT = `${MODDIR}/bin/autopurge_ctl.sh`;
+  }
+}
+
 function detectBridge() {
   try {
     if (window.ksu && typeof window.ksu.exec === "function") {
-      Bridge.obj = window.ksu; Bridge.ready = true;
-      if (window.ksu.info && window.ksu.info.moduleDir) {
-        MODDIR = String(window.ksu.info.moduleDir).replace(/\/+$/, "");
-        CTL_SCRIPT = `${MODDIR}/bin/autopurge_ctl.sh`;
-      }
+      attachBridge(window.ksu, "ksu");
       return true;
     }
   } catch (_) {}
   try {
     if (window.ap && typeof window.ap.exec === "function") {
-      Bridge.obj = window.ap; Bridge.ready = true;
-      if (window.ap.info && window.ap.info.moduleDir) {
-        MODDIR = String(window.ap.info.moduleDir).replace(/\/+$/, "");
-        CTL_SCRIPT = `${MODDIR}/bin/autopurge_ctl.sh`;
-      }
-      return true;
-    }
-  } catch (_) {}
-  try {
-    if (window.mmrl && window.mmrl.exec) {
-      Bridge.obj = window.mmrl; Bridge.ready = true;
-      if (window.mmrl.info && window.mmrl.info.moduleDir) {
-        MODDIR = String(window.mmrl.info.moduleDir).replace(/\/+$/, "");
-        CTL_SCRIPT = `${MODDIR}/bin/autopurge_ctl.sh`;
-      }
+      attachBridge(window.ap, "ap");
       return true;
     }
   } catch (_) {}
   Bridge.ready = false;
+  Bridge.obj = null;
+  Bridge.name = "";
   return false;
 }
 
@@ -151,7 +164,7 @@ function execDirect(cmd, timeoutMs = 25000) {
     window[cb] = (e, o, s) => finish({ errno: Number(e || 0), stdout: o || "", stderr: s || "" });
     setTimeout(() => finish({ errno: 124, stdout: "", stderr: "超时" }), timeoutMs);
     try {
-      const ret = Bridge.obj.exec(`${CMD_PREFIX}${cmd}`, JSON.stringify({ cwd: "/" }), cb);
+      const ret = Bridge.obj.exec(`${CMD_PREFIX}${cmd}`, { cwd: "/" }, cb);
       if (typeof ret === "string" && !done) finish({ errno: 0, stdout: ret, stderr: "" });
     } catch (e) {
       finish({ errno: 1, stdout: "", stderr: String(e && e.message ? e.message : e) });
@@ -238,11 +251,12 @@ function iconOf(pkg) {
   for (let i = 0; i < pkg.length; i++) h = (h * 31 + pkg.charCodeAt(i)) >>> 0;
   const nm = appName(pkg);
   const ch = /[\u4e00-\u9fa5]/.test(nm[0]) ? nm[0] : (nm[0] || "?").toUpperCase();
-  return { ch, color: `hsl(${h % 360} 50% 48%)` };
+  return { ch, color: `hsl(${h % 360} 50% 32%)` };
 }
 
 
 /* ---------- 导航 ---------- */
+let _pageNavSeq = 0;
 function switchPage(id) {
   const tabForPage = { overview: "overview", clean: "clean", files: "files",
     mine: "mine", rules: "mine", settings: "mine", logs: "mine" };
@@ -252,11 +266,16 @@ function switchPage(id) {
   const t = document.getElementById("tab-" + (tabForPage[id] || "mine"));
   if (p) p.classList.add("active");
   if (t) t.classList.add("active");
-  if (id === "overview") { refreshOverview(); loadOneTapPreview(); }
-  if (id === "clean") loadDeepSwitch();
-  if (id === "rules") loadRuleFile();
-  if (id === "settings") loadSchedule();
-  if (id === "logs") loadLogs();
+  // 先让切页绘制完成，再发后台读取，连续快速切页时只保留最后一次请求。
+  const seq = ++_pageNavSeq;
+  setTimeout(() => {
+    if (seq !== _pageNavSeq) return;
+    if (id === "overview") { refreshOverview(); loadOneTapPreview(); }
+    if (id === "clean") loadDeepSwitch();
+    if (id === "rules") loadRuleFile();
+    if (id === "settings") loadSchedule();
+    if (id === "logs") loadLogs();
+  }, 40);
 }
 
 function openLogs() { switchPage("logs"); }
@@ -440,7 +459,7 @@ function renderApkList() {
     const selectable = !STATE.apkScanIncomplete && isSelectableApk(path);
     const checked = STATE.apkPicked.has(path);
     return '<div class="row-item apk-pick-row">' +
-      (selectable ? '<label class="app-check"><input type="checkbox" ' + (checked ? "checked" : "") +
+      (selectable ? '<label class="app-check"><input type="checkbox" aria-label="选择安装包 ' + esc(x.name || path.split("/").pop()) + '" ' + (checked ? "checked" : "") +
         ' onchange="toggleApkPick(' + i + ', this.checked)" /></label>' :
         '<span class="file-lock" title="扫描不完整或路径受保护，暂不可选择">🔒</span>') +
       '<div class="row-text"><h4>' + esc(x.name || path.split("/").pop()) + '</h4><p>' + esc(path) +
@@ -585,7 +604,7 @@ async function scanFiles() {
       const path = String(x.path || "");
       const selectable = isSelectableStorageFile(path);
       return '<div class="row-item file-pick-row">' +
-        (selectable ? '<label class="app-check"><input type="checkbox" ' + (STATE.fileScanIncomplete ? "disabled" : "") + ' onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
+        (selectable ? '<label class="app-check"><input type="checkbox" aria-label="选择大文件 ' + esc(String(x.path).split("/").pop()) + '" ' + (STATE.fileScanIncomplete ? "disabled" : "") + ' onchange="toggleFilePick(' + i + ', this.checked)" /></label>' :
           '<span class="file-lock" title="该位置受保护，仅供查看">🔒</span>') +
         '<div class="row-text"><h4>' + esc(String(x.path).split("/").pop()) +
         '</h4><p>' + esc(x.path) + (selectable ? '' : ' · 只读保护') +
@@ -684,7 +703,7 @@ function dupFileHtml(f) {
     slot = '<span class="tag">受保护</span>';
     cls += " locked";
   } else {
-    slot = '<label class="app-check"><input type="checkbox"' + (on ? " checked" : "") +
+    slot = '<label class="app-check"><input type="checkbox" aria-label="选择重复文件 ' + esc(it.path) + '"' + (on ? " checked" : "") +
       (STATE.dupIncomplete ? " disabled" : "") + ' onchange="toggleDupPick(' + f.i + ', this.checked)" /></label>';
   }
   return '<div class="' + cls + '"><span class="dup-slot">' + slot + '</span><span class="dup-path">' + esc(it.path) + "</span></div>";
@@ -801,6 +820,7 @@ async function scanDuplicates() {
 async function resetCacheList() {
   STATE.cache = [];
   STATE.cacheAll = [];
+  STATE.cacheIndex = new Map();
   STATE.selected = new Set();
   STATE.cacheShown = 0;
   STATE.cacheTruncated = false;
@@ -817,6 +837,7 @@ async function resetCacheList() {
   STATE.cacheMatched = Number(d.matched || 0);
   STATE.appTotal = Number(d.scanned_apps || 0);
   STATE.cacheAll = Array.isArray(d.items) ? d.items : [];
+  STATE.cacheIndex = new Map(STATE.cacheAll.map((it, i) => [it, i]));
   STATE.cache = STATE.cacheAll.slice(0, PAGE_SIZE);
   STATE.cacheShown = STATE.cache.length;
   STATE.cacheHasMore = STATE.cacheShown < STATE.cacheAll.length;
@@ -868,13 +889,16 @@ function renderCacheList() {
   const box = document.getElementById("appList");
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
   const match = (x) => !f || String(x.package || "").toLowerCase().includes(f) || appName(x.package).toLowerCase().includes(f);
-  /* 有搜索词时在全量 STATE.cacheAll 中搜索，避免第 51+ 个应用搜不到 */
+  /* 有搜索词时在全量 STATE.cacheAll 中搜索，避免第 51+ 个应用搜不到。
+   * 行号始终指向 STATE.cacheAll，分页或搜索后勾选/加白不会改到别的应用。 */
   const source = f ? STATE.cacheAll : STATE.cache;
-  const list = source.map((it, i) => ({ it, i })).filter((x) => match(x.it));
+  const list = source.map((it) => ({ it, i: STATE.cacheIndex.get(it) }))
+    .filter((x) => x.i !== undefined && match(x.it));
 
   document.getElementById("cacheCount").textContent = STATE.cacheTruncated
-    ? `不完整 · ${STATE.cacheShown} 项`
-    : (Number.isFinite(STATE.cacheMatched) && STATE.cacheMatched ? `${STATE.cacheShown} / ${STATE.cacheMatched}` : String(STATE.cacheShown));
+    ? `不完整 · ${f ? list.length : STATE.cacheShown} 项`
+    : (f ? `${list.length} / ${STATE.cacheAll.length} 项`
+      : (Number.isFinite(STATE.cacheMatched) && STATE.cacheMatched ? `${STATE.cacheShown} / ${STATE.cacheMatched}` : String(STATE.cacheShown)));
   const total = Number(STATE.cacheTotal || 0);
   document.getElementById("sumCache").textContent = fmt(cacheCleanableSize() !== total ? cacheCleanableSize() : total);
   renderCacheHint();
@@ -894,8 +918,8 @@ function renderCacheList() {
       (it.running === true ? '<span class="tag run">运行中</span>' : "");
     return `
       <div class="app-row ${on ? "picked" : ""} ${partial ? "muted-row" : ""}" data-i="${i}">
-        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${cacheItemSelectable(it) ? "" : "disabled"} onchange="togglePick(${i}, this.checked)" /></label>
-        <div class="app-icon" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
+        <label class="app-check"><input type="checkbox" aria-label="清理 ${esc(appName(it.package))} 的缓存" ${on ? "checked" : ""} ${cacheItemSelectable(it) ? "" : "disabled"} onchange="togglePick(${i}, this.checked)" /></label>
+        <div class="app-icon" aria-hidden="true" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
         <div class="app-meta">
           <div class="app-name">${esc(appName(it.package))}</div>
           <div class="app-pkg">${esc(it.package)}</div>
@@ -927,7 +951,7 @@ function renderCacheHint() {
 }
 
 function togglePick(i, on) {
-  const it = STATE.cache[i];
+  const it = STATE.cacheAll[i];
   if (!cacheItemSelectable(it)) return;
   if (on) STATE.selected.add(it.package); else STATE.selected.delete(it.package);
   const row = document.querySelector(`#appList .app-row[data-i="${i}"]`);
@@ -938,16 +962,16 @@ function togglePick(i, on) {
 function selectAllApps(on) {
   if (on && STATE.cacheTruncated) { toast("缓存扫描不完整，暂不能选择清理；请重新扫描"); return; }
   const f = (document.getElementById("cacheFilter").value || "").trim().toLowerCase();
-  STATE.cache.forEach((it) => {
-    const match = !f || it.package.toLowerCase().includes(f) || appName(it.package).toLowerCase().includes(f);
-    if (!match || it.partial === true) return; // 没有读完的应用不参与全选
+  const inView = (it) => !f || String(it.package || "").toLowerCase().includes(f) || appName(it.package).toLowerCase().includes(f);
+  STATE.cacheAll.forEach((it) => {
+    if (!inView(it) || it.partial === true) return; // 没有读完的应用不参与全选
     if (on) STATE.selected.add(it.package); else STATE.selected.delete(it.package);
   });
   renderCacheList();
 }
 
 function updateSelSummary() {
-  const picked = STATE.cache.filter((x) => STATE.selected.has(x.package) && x.partial !== true);
+  const picked = STATE.cacheAll.filter((x) => STATE.selected.has(x.package) && x.partial !== true);
   const n = picked.length;
   const total = picked.reduce((a, b) => a + Number(b.size || 0), 0);
   document.getElementById("selSummary").textContent = n ? `已选 ${n} 个 · ${fmt(total)}` : "未选择";
@@ -1007,8 +1031,8 @@ function renderCorpseList() {
     const big = String(it.risk) === "L4";
     return `
       <div class="app-row ${on ? "picked" : ""} ${big ? "warn-row" : ""}" data-path="${esc(it.path)}">
-        <label class="app-check"><input type="checkbox" ${on ? "checked" : ""} ${eligible && !STATE.corpseTruncated && STATE.corpseErrors === 0 ? "" : "disabled"} onchange="toggleCorpse(${index}, this.checked)" /></label>
-        <div class="app-icon" style="--icon-bg:${big ? "var(--red)" : ic.color}">${esc(ic.ch)}</div>
+        <label class="app-check"><input type="checkbox" aria-label="选择残留目录 ${esc(pkg)}" ${on ? "checked" : ""} ${eligible && !STATE.corpseTruncated && STATE.corpseErrors === 0 ? "" : "disabled"} onchange="toggleCorpse(${index}, this.checked)" /></label>
+        <div class="app-icon" aria-hidden="true" style="--icon-bg:${big ? "var(--danger-bg)" : ic.color}">${esc(ic.ch)}</div>
         <div class="app-meta">
           <div class="app-name">${esc(appName(pkg))}${big ? ' <span class="tag l3">大目录</span>' : ""}</div>
           <div class="app-pkg">${big && it.note ? esc(it.note) : esc(it.path)}</div>
@@ -1101,7 +1125,7 @@ async function loadAppSize() {
       const ic = iconOf(it.package);
       return `
         <div class="app-row">
-          <div class="app-icon" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
+          <div class="app-icon" aria-hidden="true" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
           <div class="app-meta">
             <div class="app-name">${esc(appName(it.package))}</div>
             <div class="app-pkg">私有数据 ${fmt(it.data)} · 外部 ${fmt(it.ext)}${it.obb ? ` · obb ${fmt(it.obb)}` : ""}</div>
@@ -1285,7 +1309,7 @@ function deepGroupHtml(st, g) {
   const pickedN = g.items.filter((x) => st.picked.has(x.i)).length;
   return '<div class="cat-group' + (closed ? " closed" : "") + '" data-cat="' + g.ci + '">' +
     '<div class="cat-head">' +
-      '<label class="app-check"><input type="checkbox"' +
+      '<label class="app-check"><input type="checkbox" aria-label="选择类别 ' + esc(g.label) + '"' +
         (g.items.length && pickedN === g.items.length ? " checked" : "") +
         (g.items.length ? "" : " disabled") + ' onchange="toggleDeepCat(' + g.ci + ', this.checked)" /></label>' +
       '<button type="button" class="cat-toggle" onclick="toggleDeepGroup(' + g.ci + ')" aria-expanded="' + (closed ? "false" : "true") + '">' +
@@ -1309,7 +1333,7 @@ function specialGroupHtml(st, g) {
   const on = st.pickedCats.has(g.cat);
   return '<div class="cat-group' + (closed ? " closed" : "") + (on ? " picked" : "") + '" data-cat="' + g.ci + '">' +
     '<div class="cat-head">' +
-      '<label class="app-check"><input type="checkbox"' + (on ? " checked" : "") +
+      '<label class="app-check"><input type="checkbox" aria-label="选择类别 ' + esc(g.label) + '"' + (on ? " checked" : "") +
         (g.items.length ? "" : " disabled") + ' onchange="toggleSpecialCat(' + g.ci + ', this.checked)" /></label>' +
       '<button type="button" class="cat-toggle" onclick="toggleSpecialGroup(' + g.ci + ')" aria-expanded="' + (closed ? "false" : "true") + '">' +
         "<strong>" + esc(g.label) + "</strong>" +
@@ -1330,10 +1354,10 @@ function tierRowHtml(it, i, on, withCheck) {
   const recent = Number(it.recent || 0);
   return '<div class="app-row tier-row' + (on ? " picked" : "") + '"' + (withCheck ? ' data-i="' + i + '"' : "") + ">" +
     (withCheck
-      ? '<label class="app-check"><input type="checkbox"' + (on ? " checked" : "") +
+      ? '<label class="app-check"><input type="checkbox" aria-label="选择清理项 ' + esc(pkg ? appName(pkg) : String(it.label || "缓存")) + '"' + (on ? " checked" : "") +
         ' onchange="toggleDeepPick(' + i + ', this.checked)" /></label>'
       : '<span class="app-check"></span>') +
-    '<div class="app-icon" style="--icon-bg:' + ic.color + '">' + esc(ic.ch) + "</div>" +
+    '<div class="app-icon" aria-hidden="true" style="--icon-bg:' + ic.color + '">' + esc(ic.ch) + "</div>" +
     '<div class="app-meta">' +
       '<div class="app-name">' + esc(pkg ? appName(pkg) : String(it.label || "缓存")) + "</div>" +
       '<div class="app-pkg">' + esc(it.desc || "") + (it.running === true ? '<span class="tag run">运行中</span>' : "") + "</div>" +
@@ -1349,8 +1373,8 @@ function tierBlockedRowHtml(it) {
   const pkg = String(it.package || "");
   const ic = iconOf(pkg);
   return '<div class="app-row tier-row muted-row">' +
-    '<label class="app-check"><input type="checkbox" disabled /></label>' +
-    '<div class="app-icon" style="--icon-bg:' + ic.color + '">' + esc(ic.ch) + "</div>" +
+    '<label class="app-check"><input type="checkbox" aria-label="受保护，不可选择" disabled /></label>' +
+    '<div class="app-icon" aria-hidden="true" style="--icon-bg:' + ic.color + '">' + esc(ic.ch) + "</div>" +
     '<div class="app-meta">' +
       '<div class="app-name">' + esc(pkg ? appName(pkg) : String(it.label || "缓存")) + "</div>" +
       '<div class="app-pkg">' + esc(deepBlockReason(it)) + (it.running === true && it.reason !== "app_running" ? " · 应用正在运行" : "") + "</div>" +
@@ -1773,6 +1797,79 @@ async function setSelectConfig(key, val) {
 
 /* ---------- 定时 ---------- */
 let _schedMode = "daily";
+
+/* 星期的存储格式与调度脚本一致：*=每天，1-7 代表周一至周日，支持逗号与范围。 */
+const WEEKDAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"];
+function weekdaySetFromSpec(spec) {
+  const days = new Set();
+  const raw = String(spec == null ? "*" : spec).trim() || "*";
+  if (raw === "*") {
+    for (let d = 1; d <= 7; d++) days.add(d);
+    return days;
+  }
+  raw.split(",").forEach((part) => {
+    let m = part.match(/^([1-7])$/);
+    if (m) { days.add(Number(m[1])); return; }
+    m = part.match(/^([1-7])-([1-7])$/);
+    if (m && Number(m[1]) <= Number(m[2])) {
+      for (let d = Number(m[1]); d <= Number(m[2]); d++) days.add(d);
+    }
+  });
+  if (!days.size) for (let d = 1; d <= 7; d++) days.add(d);
+  return days;
+}
+
+function weekdaySpecFromSet(days) {
+  const sorted = Array.from(days || []).filter((d) => d >= 1 && d <= 7).sort((a, b) => a - b);
+  if (!sorted.length) return "";
+  if (sorted.length === 7) return "*";
+  const parts = [];
+  let start = sorted[0], prev = sorted[0];
+  for (let k = 1; k <= sorted.length; k++) {
+    const cur = sorted[k];
+    if (cur === prev + 1) { prev = cur; continue; }
+    parts.push(start === prev ? String(start) : `${start}-${prev}`);
+    start = cur; prev = cur;
+  }
+  return parts.join(",");
+}
+
+function setWeekdayPicker(id, spec) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  const days = weekdaySetFromSpec(spec);
+  box.querySelectorAll(".day-chip").forEach((btn) => {
+    const on = days.has(Number(btn.dataset.day));
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function toggleWeekday(pickerId, day) {
+  const box = document.getElementById(pickerId);
+  if (!box) return;
+  const btn = box.querySelector(`.day-chip[data-day="${Number(day)}"]`);
+  if (!btn) return;
+  const on = btn.getAttribute("aria-pressed") !== "true";
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.classList.toggle("active", on);
+}
+
+function getWeekdayPicker(id) {
+  const box = document.getElementById(id);
+  const days = new Set();
+  if (box) box.querySelectorAll(".day-chip.active").forEach((b) => days.add(Number(b.dataset.day)));
+  return weekdaySpecFromSet(days);
+}
+
+function weekdayLabel(spec) {
+  const days = weekdaySetFromSpec(spec);
+  if (days.size === 7) return "每天";
+  if (days.size === 5 && [1, 2, 3, 4, 5].every((d) => days.has(d))) return "工作日";
+  if (days.size === 2 && [6, 7].every((d) => days.has(d))) return "周末";
+  return "周" + Array.from(days).sort((a, b) => a - b).map((d) => WEEKDAY_LABELS[d - 1]).join("、");
+}
+
 function setSchedModeUI(mode) {
   _schedMode = mode === "interval" ? "interval" : "daily";
   const dBox = document.getElementById("schedDailyBox");
@@ -1797,15 +1894,37 @@ async function loadSchedule() {
   const hasSecond = s.t2 !== undefined && s.t2 !== "" && s.t2 !== null;
   h2.value = hasSecond ? Number(s.t2) : "";
   m2.value = hasSecond ? Number(s.m2 ?? 0) : "";
+  setWeekdayPicker("schedWeek1", s.w1 || "*");
+  setWeekdayPicker("schedWeek2", hasSecond ? (s.w2 || "*") : "*");
   const iv = document.getElementById("schedIntervalVal"), iu = document.getElementById("schedIntervalUnit");
-  if (iv) iv.value = Number(s.interval || 6);
   if (iu) iu.value = s.interval_unit || "hour";
+  if (iv) syncIntervalInput(iu ? iu.value : "hour", Number(s.interval || 6));
   document.getElementById("schedNote").textContent = s.next_run_epoch
     ? `下次执行：${new Date(s.next_run_epoch * 1000).toLocaleString()}`
     : "尚未计算下次执行时间";
   document.getElementById("schedState").textContent = _schedMode === "interval"
     ? `每 ${s.interval || 6} ${s.interval_unit === "day" ? "天" : s.interval_unit === "minute" ? "分钟" : "小时"}`
-    : `${String(s.t1 ?? 0).padStart(2, "0")}:${String(s.m1 ?? 0).padStart(2, "0")}${hasSecond ? ` / ${String(s.t2).padStart(2, "0")}:${String(s.m2 ?? 0).padStart(2, "0")}` : ""}`;
+    : `${weekdayLabel(s.w1 || "*")} ${String(s.t1 ?? 0).padStart(2, "0")}:${String(s.m1 ?? 0).padStart(2, "0")}` +
+      `${hasSecond ? ` / ${weekdayLabel(s.w2 || "*")} ${String(s.t2).padStart(2, "0")}:${String(s.m2 ?? 0).padStart(2, "0")}` : ""}`;
+}
+
+const INTERVAL_LIMITS = { minute: [10, 1440], hour: [1, 720], day: [1, 30] };
+function intervalLimits(unit) {
+  return INTERVAL_LIMITS[unit] || INTERVAL_LIMITS.hour;
+}
+function syncIntervalInput(unit, value) {
+  const iv = document.getElementById("schedIntervalVal");
+  if (!iv) return;
+  const [lo, hi] = intervalLimits(unit);
+  iv.min = String(lo);
+  iv.max = String(hi);
+  const n = Math.trunc(Number(value) || lo);
+  iv.value = String(Math.max(lo, Math.min(hi, n)));
+}
+function onIntervalUnitChange() {
+  const iu = document.getElementById("schedIntervalUnit");
+  const iv = document.getElementById("schedIntervalVal");
+  syncIntervalInput(iu ? iu.value : "hour", iv ? iv.value : 6);
 }
 
 async function saveSchedule() {
@@ -1814,8 +1933,10 @@ async function saveSchedule() {
   try {
     let cmd;
     if (_schedMode === "interval") {
-      const iv = Math.max(1, Math.min(1440, Math.trunc(Number(document.getElementById("schedIntervalVal").value) || 6)));
       const unit = document.getElementById("schedIntervalUnit").value || "hour";
+      const [lo, hi] = intervalLimits(unit);
+      const iv = Math.max(lo, Math.min(hi, Math.trunc(Number(document.getElementById("schedIntervalVal").value) || lo)));
+      syncIntervalInput(unit, iv);
       cmd = `${SHELL} "${CTL_SCRIPT}" save_schedule interval ${iv} ${unit}`;
     } else {
       const h = Math.max(0, Math.min(23, Math.trunc(Number(document.getElementById("schedHour").value) || 0)));
@@ -1824,7 +1945,13 @@ async function saveSchedule() {
       const m2raw = document.getElementById("schedMin2").value.trim();
       const h2 = h2raw === "" ? "" : String(Math.max(0, Math.min(23, Math.trunc(Number(h2raw) || 0))));
       const m2 = h2 === "" ? "" : String(Math.max(0, Math.min(59, Math.trunc(Number(m2raw) || 0))));
-      cmd = `${SHELL} "${CTL_SCRIPT}" save_schedule daily ${h} ${m} '${h2}' '${m2}'`;
+      const w1 = getWeekdayPicker("schedWeek1");
+      const w2 = h2 === "" ? "" : getWeekdayPicker("schedWeek2");
+      if (!w1 || (h2 !== "" && !w2)) {
+        toast("每天至少选择一天");
+        return;
+      }
+      cmd = `${SHELL} "${CTL_SCRIPT}" save_schedule daily ${h} ${m} '${h2}' '${m2}' '${w1}' '${w2}'`;
     }
     const r = await execCmd(cmd, 30000);
     const d = parseLoose(r.stdout);
@@ -1863,14 +1990,8 @@ function setTheme(mode) {
   document.getElementById("themeState").textContent = mode === "auto" ? "跟随系统" : mode === "dark" ? "深色" : "浅色";
 }
 
-function setLanguage(lang) {
-  const p = prefsGet(); p.lang = lang; prefsSet(p);
-  markSeg("#langSeg", lang);
-  toast(lang === "zh" ? "中文界面" : "English UI（部分说明仍为中文）");
-}
-
 function markSeg(sel, key) {
-  const map = { light: "浅色", dark: "深色", auto: "跟随", zh: "中文", en: "English" };
+  const map = { light: "浅色", dark: "深色", auto: "跟随" };
   document.querySelectorAll(`${sel} .seg-btn`).forEach((b) => {
     b.classList.toggle("active", b.textContent.trim() === map[key]);
   });
@@ -2181,12 +2302,13 @@ async function loadOneTapPreview(force) {
   try {
     const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" run_clean`, 60000);
     const d = parseLoose(r.stdout);
-    if (r.errno === 0 && d && d.ok === true) {
+    if (d && typeof d === "object") {
       ONETAP.data = d;
       ONETAP.at = Date.now();
+      ONETAP.error = d.ok === true ? "" : String(d.error || d.status || "failed");
     } else {
       ONETAP.data = null;
-      ONETAP.error = d && d.error === "already_running" ? "already_running" : "failed";
+      ONETAP.error = r.errno === 124 ? "timeout" : "failed";
     }
   } catch (e) {
     ONETAP.data = null;
@@ -2213,13 +2335,13 @@ function renderOneTapPreview() {
     return;
   }
   btn.textContent = "立即清理";
-  if (heroBtn) heroBtn.disabled = false;
   if (refresh) refresh.disabled = ONETAP.busy;
   const d = ONETAP.data;
   if (ONETAP.busy || !d) {
     total.textContent = "—";
     // 预演进行中不能清理（会和预演抢锁）；预演失败不影响清理本身
     btn.disabled = ONETAP.busy;
+    if (heroBtn) heroBtn.disabled = ONETAP.busy;
     if (ONETAP.busy) {
       list.innerHTML = '<div class="empty">正在扫描可清理内容…</div>';
       hint.textContent = "预览只统计大小，不会删除任何文件";
@@ -2227,17 +2349,28 @@ function renderOneTapPreview() {
       list.innerHTML = "";
       hint.textContent = ONETAP.error === "already_running"
         ? "已有清理任务在运行，稍后点“重新扫描”"
-        : "预览失败，点“重新扫描”重试";
+        : ONETAP.error === "timeout"
+          ? "预览扫描超时，点“重新扫描”重试"
+          : "预览失败，点“重新扫描”重试";
     }
     return;
   }
-  btn.disabled = false;
+  const ready = d.ok === true;
+  btn.disabled = !ready;
+  if (heroBtn) heroBtn.disabled = !ready;
   total.textContent = fmt(d.total_bytes || 0);
   // 类别明细最多 8 行，沿用引擎给出的顺序（大的在前）
   list.innerHTML = oneTapRows(Array.isArray(d.categories) ? d.categories.slice(0, 8) : [], "没有可清理的内容");
   const bytes = Number(d.total_bytes || 0);
-  hint.textContent = (bytes > 0 ? `共 ${Number(d.total_items || 0)} 项可清理 · 点“立即清理”执行` : "当前没有可清理的内容") +
-    (d.cache_truncated === true || d.deep_truncated === true ? " · 扫描不完整，结果可能偏少" : "");
+  const parts = [];
+  if (!ready) parts.push(`无法清理：${d.error || "扫描失败"}`);
+  else if (bytes > 0) parts.push(`共 ${Number(d.total_items || 0)} 项可清理 · 点“立即清理”执行`);
+  else parts.push("当前没有可清理的内容");
+  if (Array.isArray(d.scope) && d.scope.length) parts.push("范围：" + d.scope.join("、"));
+  if (d.status === "partial") parts.push("部分项目失败，详情见日志");
+  if (Number(d.failed || 0) > 0) parts.push(`失败 ${Number(d.failed)} 项`);
+  if (d.cache_truncated === true || d.deep_truncated === true) parts.push("部分扫描不完整，结果可能偏少");
+  hint.textContent = parts.join(" · ");
 }
 
 /* 引擎摘要里的类别明细：名称 + 大小，一行一个类别 */
@@ -2253,21 +2386,32 @@ function oneTapRows(cats, emptyText) {
 async function triggerCleanup(mode) {
   if (!Bridge.ready) { toast("未连接 Root"); return; }
   if (ONETAP.running) { toast("已有清理任务运行中，请稍候"); return; }
+  if (ONETAP.busy) { toast("正在完成预览扫描，请稍候"); return; }
+  if (ONETAP.data && ONETAP.data.ok === false) {
+    toast(`预览未通过（${ONETAP.data.error || "扫描失败"}），请先重新扫描`);
+    return;
+  }
   // 模式只接受固定值，不把任何外部输入拼进命令行
   const safeMode = mode === "all" ? "all" : "manual";
-  const deepOn = !(STATE.config && STATE.config.deep_cleaning === false);
   const preview = ONETAP.data;
-  const lines = [`确认立即执行一键清理（${deepOn ? "包含深度清理" : "仅基础清理"}）？`];
-  if (preview && typeof preview.total_bytes === "number") {
-    lines.push(`预计可清理：${fmt(preview.total_bytes || 0)}`);
+  const lines = ["确认立即执行一键清理？"];
+  if (preview && typeof preview === "object") {
+    if (Array.isArray(preview.scope) && preview.scope.length) lines.push("执行范围：" + preview.scope.join("、"));
+    if (typeof preview.total_bytes === "number") {
+      lines.push(`预计可清理：${fmt(preview.total_bytes || 0)}`);
+    }
     const cats = Array.isArray(preview.categories) ? preview.categories.slice(0, 6) : [];
     if (cats.length) {
       lines.push(cats.map((c) => `· ${c.label || c.category || ""}：${fmt(c.size || 0)}`).join("\n"));
     }
+    if (preview.status === "partial") lines.push("注意：预览中有阶段失败，本次执行可能同样无法完成。");
+    if (preview.cache_truncated === true || preview.deep_truncated === true) {
+      lines.push("注意：部分扫描不完整，本次清理范围可能少于预期。");
+    }
   } else {
-    lines.push("当前未完成预览扫描，将按已开启的开关直接清理。");
+    lines.push("当前未完成预览扫描，将按已开启的开关直接清理（可能包含深度清理）。");
   }
-  lines.push("删除不可撤销，是否继续？");
+  lines.push("清理后的缓存需由应用重新下载，是否继续？");
   if (!confirm(lines.join("\n"))) return;
   ONETAP.running = true;
   const resultBox = document.getElementById("otResult");
@@ -2289,10 +2433,17 @@ async function triggerCleanup(mode) {
     try {
       const res = await waitOneTapResult(out, 120000);
       if (res && res.status === "already_running") toast("已有清理任务运行，本次未重复执行");
-      else if (res && res.status === "ok") {
-        showOneTapResult(res, await fetchCleanStatusDone());
-        toast("清理完成");
-      } else toast("清理仍在后台执行");
+      else if (!res) toast("清理仍在后台执行，可稍后查看结果或日志");
+      else if (res.status === "deferred" || res.status === "disabled") {
+        showOneTapResult(res, null);
+        toast(String(res.message || (res.status === "deferred" ? "本次自动清理已顺延" : "清理任务未执行")).slice(0, 60));
+      } else {
+        const finalStatus = await fetchCleanStatusDone();
+        showOneTapResult(res, finalStatus);
+        if (res.status === "ok") toast("清理完成");
+        else if (res.status === "partial") toast("部分清理完成，详情见结果");
+        else if (res.status === "error") toast("清理失败，详情见结果");
+      }
     } catch (e) {
       toast(`清理状态读取失败：${String(e && e.message ? e.message : e).slice(0, 45)}`);
     } finally {
@@ -2300,7 +2451,8 @@ async function triggerCleanup(mode) {
       ONETAP.at = 0; // 清理过一次，旧的预览作废
       renderOneTapPreview();
       refreshOverview(true);
-      loadOneTapPreview(true);
+      // 先让结果卡片和统计更新绘制出来，再自动开始下一次预览扫描。
+      setTimeout(() => loadOneTapPreview(true), 250);
     }
   })();
 }
@@ -2330,7 +2482,8 @@ async function waitOneTapResult(out, timeoutMs = 120000) {
   while (Date.now() < deadline) {
     const r = await execCmd(`cat ${out} 2>/dev/null`, 8000);
     const result = parseLoose(r.stdout);
-    if (result && typeof result === "object" && (typeof result.status === "string" && result.status || result.ok === true)) {
+    if (result && typeof result === "object" &&
+        (typeof result.status === "string" || typeof result.ok === "boolean")) {
       await execCmd(`rm -f '${out}'`, 5000);
       return result;
     }
@@ -2342,28 +2495,58 @@ async function waitOneTapResult(out, timeoutMs = 120000) {
 function showOneTapResult(res, status) {
   const box = document.getElementById("otResult");
   if (!box) return;
-  const s = status && status.summary;
-  const summary = status && status.status === "done" && s && typeof s === "object" &&
-    s.ok !== false && Array.isArray(s.categories) ? s : null;
+  const s = status && status.status === "done" ? status.summary : null;
+  const summary = s && typeof s === "object" ? s : (res && typeof res === "object" ? res : null);
+  const state = String((summary && summary.status) || (res && res.status) || "ok");
+  if (state === "deferred" || state === "disabled") {
+    const message = (res && res.message) || (summary && summary.message) ||
+      (state === "deferred" ? "本次自动清理已顺延" : "本次清理未执行");
+    box.innerHTML = '<div class="ot-result-head"><strong>' +
+      (state === "deferred" ? "本次顺延" : "未执行") + '</strong><span>' +
+      esc((res && res.reason) || "") + '</span></div><div class="ot-note">' + esc(message) + '</div>';
+    box.hidden = false;
+    return;
+  }
   let rows;
   let total;
   let failed = 0;
   let rejected = 0;
+  let stageErrors = 0;
   if (summary) {
-    total = Number(summary.total_bytes);
-    if (!isFinite(total)) total = summary.categories.reduce((a, c) => a + Number(c.size || 0), 0);
+    const freed = Number(summary.freed_bytes);
+    const planned = Number(summary.total_bytes);
+    total = Number.isFinite(freed) ? freed : added(planned, summary.categories);
     failed = Number(summary.failed || 0);
     rejected = Number(summary.rejected || 0);
-    rows = oneTapRows(summary.categories, "本次没有可统计的类别");
+    stageErrors = Number(summary.stage_errors || 0);
+    rows = oneTapRows(Array.isArray(summary.categories) ? summary.categories : [], "本次没有可统计的类别");
   } else {
     // clean_status 没有给出明细：用结果文件里的实际释放量
     total = Number(res.freed_bytes || 0);
-    rows = '<div class="ot-row"><span>' + Number(res.run_files || 0) + ' 个文件 · ' + Number(res.run_dirs || 0) +
+    rows = '<div class="ot-row"><span>' + Number(summary && summary.removed || res.removed || res.run_files || 0) +
+      ' 个文件 · ' + Number((summary && summary.removed_dirs) || res.removed_dirs || res.run_dirs || 0) +
       ' 个目录</span><strong>' + fmt(total) + '</strong></div><div class="ot-note">按类别的明细暂不可用</div>';
   }
-  box.innerHTML = '<div class="ot-result-head"><strong>本次清理释放</strong><span>' + fmt(total) + '</span></div>' + rows +
-    (failed || rejected ? `<div class="ot-note">失败 ${failed} 项 · 安全拦截 ${rejected} 项，详情见日志</div>` : "");
+  let head = "本次清理释放";
+  if (state === "error") head = "清理未完成";
+  else if (state === "partial") head = "部分完成";
+  const notes = [];
+  if (state === "partial") notes.push("部分项目失败，已保留未完成项");
+  if (state === "error" && (summary && summary.error || res.error)) notes.push("错误：" + String((summary && summary.error) || res.error));
+  if (stageErrors > 0) notes.push(`阶段异常 ${stageErrors} 个`);
+  if (summary && (summary.cache_truncated === true || summary.deep_truncated === true)) {
+    notes.push("扫描不完整，结果可能偏少");
+  }
+  if (failed || rejected) notes.push(`失败 ${failed} 项 · 安全拦截 ${rejected} 项`);
+  box.innerHTML = '<div class="ot-result-head"><strong>' + head + '</strong><span>' + fmt(total) + '</span></div>' + rows +
+    (notes.length ? `<div class="ot-note">${esc(notes.join(" · "))}，详情见日志</div>` : "");
   box.hidden = false;
+}
+
+function added(v, cats) {
+  const n = Number(v);
+  if (Number.isFinite(n)) return n;
+  return (Array.isArray(cats) ? cats : []).reduce((a, c) => a + Number(c && c.size || 0), 0);
 }
 
 /* ---------- 诊断 ---------- */
@@ -2385,9 +2568,7 @@ function shQuote(s) {
 }
 
 async function quickWhitelistCache(idx) {
-  const f = (document.getElementById("cacheFilter")?.value || "").trim();
-  const src = f ? STATE.cacheAll : STATE.cache;
-  const it = src[idx];
+  const it = STATE.cacheAll[idx];
   if (!it || !it.package) return;
   const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} add_whitelist ${shQuote(it.package)}`, 12000);
   const d = parseLoose(r.stdout);
@@ -2575,7 +2756,7 @@ async function exportConfigBackup() {
 }
 
 /* ---------- 启动 ---------- */
-window.addEventListener("DOMContentLoaded", () => {
+function bootApp() {
   initPalette();
   const mineVersion = document.getElementById("mineVersion");
   const topVersion = document.getElementById("topVersion");
@@ -2596,6 +2777,16 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   const p = prefsGet();
   markSeg("#themeSeg", p.theme || "auto");
-  markSeg("#langSeg", p.lang || "zh");
   document.getElementById("themeState").textContent = (p.theme === "dark" ? "深色" : p.theme === "light" ? "浅色" : "跟随系统");
-});
+  // 首屏只播放一次入页动画；之后切页由 CSS 直接显示，避免累积延迟。
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("ui-ready")));
+  } else {
+    setTimeout(() => document.body.classList.add("ui-ready"), 200);
+  }
+}
+if (document.readyState === "loading") {
+  window.addEventListener("DOMContentLoaded", bootApp);
+} else {
+  bootApp();
+}

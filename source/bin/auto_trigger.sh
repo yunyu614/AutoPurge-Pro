@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 自动触发守护进程 (v5.3.1)
+# AutoPurge Pro 自动触发守护进程 (v5.4.0)
 # 支持：
 #   1. 熄屏持续 10 分钟后自动清理（两次至少间隔 6 小时）
 #   2. 可用空间低于 low_storage_percent 时在熄屏期触发（独立于熄屏开关，两次至少间隔 1 小时）
@@ -16,6 +16,8 @@ PID_FILE="$MODDIR/auto_trigger.pid"
 START_FILE="$MODDIR/auto_trigger.starttime"
 LOCK_DIR="$MODDIR/.auto_trigger.lock"
 STATE_FILE="$MODDIR/auto_trigger.state"
+LOW_STATE_FILE="$MODDIR/auto_trigger_low.state"
+LAST_AUTO_FILE="$CONFIG_DIR/Last_auto_clean"
 LOG_FILE="$MODDIR/auto_trigger.log"
 
 SCREEN_OFF_WAIT=600
@@ -91,25 +93,31 @@ enabled_now() {
 }
 
 screen_state() {
-    local bl_cur bl_max out
-    # 优先读取轻量背光节点，避免每次都唤醒 system_server 调 dumpsys power
+    local bl bl_cur bl_max out bl_nodes=0 any_on=0
+    # 背光节点在部分 ROM 上不随屏幕亮灭变化，也可能同时存在键盘灯等多个节点。
+    # 先汇总所有可读节点：任一节点明显点亮即视为亮屏，全部为 0/极暗才视为熄屏；
+    # 节点缺失或读数异常时再使用 dumpsys power，避免只看第一个节点造成误判。
     for bl in /sys/class/backlight/*/brightness; do
         [ -r "$bl" ] || continue
         bl_cur=$(cat "$bl" 2>/dev/null | tr -d ' \r\n')
         case "$bl_cur" in ''|*[!0-9]*) continue ;; esac
-        if [ "$bl_cur" -eq 0 ]; then
-            echo "off"
-            return 0
-        fi
+        bl_nodes=$((bl_nodes + 1))
+        [ "$bl_cur" -gt 0 ] || continue
         bl_max=$(cat "${bl%brightness}max_brightness" 2>/dev/null | tr -d ' \r\n')
         case "$bl_max" in ''|*[!0-9]*|0) bl_max=255 ;; esac
         if [ $((bl_cur * 100 / bl_max)) -gt 8 ]; then
-            echo "on"
-            return 0
+            any_on=1
         fi
-        break
     done
-    out=$(dumpsys power 2>/dev/null | grep -m1 -E 'mWakefulness=|Display Power: state=')
+    if [ "$any_on" -eq 1 ]; then
+        echo "on"
+        return 0
+    fi
+    if [ "$bl_nodes" -gt 0 ]; then
+        echo "off"
+        return 0
+    fi
+    out=$(dumpsys power 2>/dev/null | grep -m1 -E 'mWakefulness=|Display power: state=|Display Power: state=')
     case "$out" in
         *Awake*|*state=ON*) echo "on" ;;
         *Asleep*|*Dozing*|*state=OFF*|*state=DOZE*) echo "off" ;;
@@ -164,10 +172,24 @@ battery_ok() {
 }
 
 trigger_clean() {
-    local reason="$1"
+    local reason="$1" out rc
     log_line "触发自动清理：$reason"
-    /system/bin/sh "$MODDIR/Main.sh" >> "$LOG_FILE" 2>&1
+    out=$(/system/bin/sh "$MODDIR/Main.sh" 2>&1)
+    rc=$?
+    [ -n "$out" ] && printf '%s\n' "$out" >> "$LOG_FILE" 2>/dev/null
+    case "$out" in
+        *'"status":"deferred"'*)
+            # 电量/温控或总开关在清理入口再次检查后顺延，不消耗冷却时间。
+            return 0
+            ;;
+    esac
+    # 真实执行过（成功、部分完成或失败）都写入冷却时间，避免失败时每分钟重试。
+    # 两个时间戳分开保存：熄屏至少 6 小时，低空间至少 1 小时；任一触发时同步刷新，
+    # 避免同一轮熄屏清理后紧接着因为空间仍低而再次清理。
     date +%s > "$STATE_FILE" 2>/dev/null
+    date +%s > "$LAST_AUTO_FILE" 2>/dev/null
+    date +%s > "$LOW_STATE_FILE" 2>/dev/null
+    return 0
 }
 
 acquire_daemon_lock() {
@@ -204,7 +226,7 @@ write_pid() {
 }
 
 run_loop() {
-    local off_since="" last_auto now state low_pct pct sleep_pid="" screen_sw
+    local off_since="" last_auto last_low now state low_pct pct sleep_pid="" screen_sw
     if ! acquire_daemon_lock; then
         exit 0
     fi
@@ -232,28 +254,37 @@ run_loop() {
         state=$(screen_state)
         last_auto=$(cat "$STATE_FILE" 2>/dev/null | tr -d ' \r\n')
         case "$last_auto" in ''|*[!0-9]*) last_auto=0 ;; esac
+        last_low=$(cat "$LOW_STATE_FILE" 2>/dev/null | tr -d ' \r\n')
+        case "$last_low" in ''|*[!0-9]*) last_low=0 ;; esac
 
         if [ "$state" = "off" ]; then
             [ -n "$off_since" ] || off_since="$now"
-            screen_sw="$(getv screen_off_cleaning "$MAIN_CONF" "true")"
-            low_pct="$(getv low_storage_percent "$MAIN_CONF" "10")"
-            case "$low_pct" in ''|*[!0-9]*) low_pct=0 ;; esac
-            if [ "$screen_sw" != "false" ] &&
-               [ $((now - off_since)) -ge "$SCREEN_OFF_WAIT" ] &&
-               [ $((now - last_auto)) -ge "$SCREEN_OFF_COOLDOWN" ]; then
-                if battery_ok; then
-                    trigger_clean "熄屏自动清理"
-                    last_auto=$(date +%s)
-                fi
-            elif [ "$low_pct" -gt 0 ] && [ $((now - last_auto)) -ge "$LOW_STORAGE_COOLDOWN" ]; then
-                pct=$(free_percent)
-                case "$pct" in ''|*[!0-9]*) pct=100 ;; esac
-                if [ "$pct" -lt "$low_pct" ] && battery_ok; then
-                    trigger_clean "空间不足（可用 ${pct}% < ${low_pct}%）"
-                fi
-            fi
         else
             off_since=""
+        fi
+        screen_sw="$(getv screen_off_cleaning "$MAIN_CONF" "true")"
+        low_pct="$(getv low_storage_percent "$MAIN_CONF" "10")"
+        case "$low_pct" in ''|*[!0-9]*) low_pct=0 ;; esac
+
+        if [ "$state" = "off" ] && [ "$screen_sw" != "false" ] &&
+           [ $((now - off_since)) -ge "$SCREEN_OFF_WAIT" ] &&
+           [ $((now - last_auto)) -ge "$SCREEN_OFF_COOLDOWN" ]; then
+            if battery_ok; then
+                trigger_clean "熄屏自动清理"
+                now=$(date +%s)
+                last_auto="$now"
+                last_low="$now"
+            fi
+        elif [ "$low_pct" -gt 0 ] && [ $((now - last_low)) -ge "$LOW_STORAGE_COOLDOWN" ]; then
+            # 低空间触发独立于熄屏开关和屏幕状态，亮屏时也按 1 小时间隔检查。
+            pct=$(free_percent)
+            case "$pct" in ''|*[!0-9]*) pct=100 ;; esac
+            if [ "$pct" -lt "$low_pct" ] && battery_ok; then
+                trigger_clean "空间不足（可用 ${pct}% < ${low_pct}%）"
+                now=$(date +%s)
+                last_auto="$now"
+                last_low="$now"
+            fi
         fi
     done
     release_daemon_lock
@@ -261,11 +292,13 @@ run_loop() {
 }
 
 show_status() {
-    local pid last running=false sw low min_bat max_temp
+    local pid last last_low running=false sw low min_bat max_temp
     pid="$(read_pid)"
     if pid_is_daemon "$pid"; then running=true; else pid=""; fi
     last=$(cat "$STATE_FILE" 2>/dev/null | tr -d ' \r\n')
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    last_low=$(cat "$LOW_STATE_FILE" 2>/dev/null | tr -d ' \r\n')
+    case "$last_low" in ''|*[!0-9]*) last_low=0 ;; esac
     sw="$(getv screen_off_cleaning "$MAIN_CONF" "true")"
     case "$sw" in true|false) ;; *) sw="true" ;; esac
     low="$(getv low_storage_percent "$MAIN_CONF" "10")"
@@ -274,8 +307,8 @@ show_status() {
     case "$min_bat" in ''|*[!0-9]*) min_bat="20" ;; esac
     max_temp="$(getv max_temp_c "$MAIN_CONF" "42")"
     case "$max_temp" in ''|*[!0-9]*) max_temp="42" ;; esac
-    printf '{"running":%s,"pid":"%s","last_auto_epoch":%s,"screen_off_cleaning":"%s","low_storage_percent":"%s","min_battery_percent":"%s","max_temp_c":"%s"}\n' \
-        "$running" "$pid" "$last" "$sw" "$low" "$min_bat" "$max_temp"
+    printf '{"running":%s,"pid":"%s","last_auto_epoch":%s,"last_low_epoch":%s,"screen_off_cleaning":"%s","low_storage_percent":"%s","min_battery_percent":"%s","max_temp_c":"%s"}\n' \
+        "$running" "$pid" "$last" "$last_low" "$sw" "$low" "$min_bat" "$max_temp"
 }
 
 case "$1" in

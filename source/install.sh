@@ -1,5 +1,5 @@
 ##########################################################################################
-# AutoPurge Pro v5.3.3 安装脚本
+# AutoPurge Pro v5.4.0 安装脚本
 # Author: liancan
 ##########################################################################################
 SKIPMOUNT=false
@@ -107,13 +107,13 @@ ask_feature_default() {
 
 print_modname() {
     ui_print "===================================================="
-    ui_print "   AutoPurge Pro v5.3.3"
+    ui_print "   AutoPurge Pro v5.4.0"
     ui_print "   模块作者: liancan"
     ui_print "===================================================="
     ui_print " - 一键清理: 精准透明账单，支持省流模式与可恢复安全隔离区"
     ui_print " - 分档清理: 基础清理、深度清理、微信/QQ/Telegram 专项清理"
     ui_print " - 智能调度: 定时、熄屏、低空间、电量与温控感知自动清理"
-    ui_print " - 极简纯开源: 移除旧版无源码二进制，全部由原生安全引擎执行"
+    ui_print " - 源码公开: 原生安全引擎与脚本可审计，采用非商业许可"
     ui_print " - 安装完成后可在 WebUI 调整所有开关与规则"
     ui_print "===================================================="
 }
@@ -244,5 +244,6 @@ set_permissions() {
     set_perm "$MODPATH/service.sh" 0 0 0755
     set_perm "$MODPATH/uninstall.sh" 0 0 0755
     find "$TARGET_DIR" -maxdepth 2 -type f -name "*.conf" -exec chmod 644 {} + 2>/dev/null
-    ui_print "- 安装完成！请在 KernelSU / APatch / MMRL 中打开 WebUI 使用。"
+    ui_print "- 安装完成！KernelSU 中可直接打开 WebUI；APatch 与 MMRL 需支持 KernelSU WebUI 桥接。"
+    ui_print "- 标准 Magisk 不提供模块 WebUI；脚本入口仍保留，但兼容性未充分验证。"
 }

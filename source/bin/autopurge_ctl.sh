@@ -9,6 +9,7 @@
 
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
+if [ -x /system/bin/sh ]; then SH_BIN=/system/bin/sh; else SH_BIN=/bin/sh; fi
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/autopurge_ctl.sh"
@@ -50,6 +51,33 @@ RUN_BEFORE_LINES=0
 RUN_RESULT_FILES=0
 RUN_RESULT_DIRS=0
 RUN_RESULT_FREED_KB=0
+
+# 本轮清理的“计划/结果”统一账本。预览（dry）和真实执行共用同一组阶段，
+# 避免确认框、实际删除范围和结果摘要各说各话。
+PLAN_FREED_BYTES=0
+PLAN_ITEMS=0
+PLAN_REMOVED=0
+PLAN_REMOVED_DIRS=0
+PLAN_FAILED=0
+PLAN_REJECTED=0
+PLAN_CACHE_TRUNCATED=false
+PLAN_DEEP_TRUNCATED=false
+CLEAN_CATS_JSON=""
+CLEAN_SCOPE_JSON=""
+CLEAN_STAGE_COUNT=0
+CLEAN_STAGE_ERRORS=0
+CLEAN_STAGES_SUCCESS=0
+CLEAN_LAST_ERROR=""
+CLEAN_FATAL_ERROR=""
+CLEAN_APPLY=false
+CLEAN_STATUS_WORD="ok"
+CLEAN_STATUS_OK=true
+STAGE_ITEMS=0
+STAGE_SUCCESS=0
+STAGE_FREED=0
+STAGE_FAILED=0
+STAGE_REJECTED=0
+STAGE_ERROR=""
 
 # ---------------------------------------------------------------- 基础工具
 
@@ -134,7 +162,7 @@ set_conf_val() {
     # $1=key $2=value $3=file；仅允许白名单键和值，临时文件替换避免半写入。
     local key="$1" value="$2" file="$3" tmp
     case "$key" in
-        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning|deep_cleaning|engine_lists|screen_off_cleaning)
+        master_switch|timed_cleaning|mt_cleaning|log_cleaning|apk_cleaning|module_residue_cleaning|blacklist_cleaning|deep_cleaning|screen_off_cleaning)
             case "$value" in true|false) ;; *) return 1 ;; esac
             ;;
         log_purge_size)
@@ -609,7 +637,8 @@ EOF_TIMING
 
 init_env() {
     local init_tmp
-    mkdir -p "$LIST_DIR" "$TIMING_DIR" "$MODDIR/cron.d"
+    mkdir -p "$LIST_DIR" "$TIMING_DIR" "$MODDIR/cron.d" "$PRIV_DIR"
+    chmod 0700 "$PRIV_DIR" 2>/dev/null
 
     # 缺失配置通过临时文件初始化，避免断电留下半截文件。
     if [ ! -f "$MAIN_CONF" ]; then
@@ -632,7 +661,7 @@ mt_cleaning=true
 log_cleaning=true
 
 # 日志大小阈值，可选 512K / 1M / 2M / 5M / 10M
-log_purge_size=2M
+log_purge_size=5M
 
 # 安装包清理。只处理 FilePaths.conf 中 download 指定的目录里两层以内的
 # APK / XAPK / APKS / APKM 文件。
@@ -648,15 +677,24 @@ blacklist_cleaning=true
 # 应用会在需要时重新下载。自动清理中每天最多执行一次。
 deep_cleaning=true
 
-# 用引擎执行黑名单和 MT 名单：每条规则先展开，逐条通过保护检查后再删除。
-# 设为 false 则改用旧版程序，旧版程序直接按名单删除，不读取白名单。
-engine_lists=true
-
 # 熄屏自动清理。手机熄屏 10 分钟后执行一次，两次至少间隔 6 小时。
 screen_off_cleaning=true
 
-# 可用空间低于这个百分比时执行一次自动清理，两次至少间隔 1 小时。0 表示关闭。
+# 可用空间低于这个百分比时执行一次自动清理（不要求熄屏），两次至少间隔 1 小时。
+# 0 表示关闭。
 low_storage_percent=10
+
+# 省流模式：跳过需要较大流量才能重新下载的贴图、特效和离线资源缓存。
+data_saver_mode=false
+
+# 安全隔离区（回收站）：手动勾选删除的文件先移入隔离区。
+quarantine_enabled=true
+quarantine_days=3
+
+# 自动清理电量与温控门禁。0 表示不限制。
+min_battery_percent=20
+charge_only_deep=false
+max_temp_c=42
 EOF_MAINCONF
         chmod 644 "$init_tmp" 2>/dev/null
         mv -f "$init_tmp" "$MAIN_CONF" || rm -f "$init_tmp"
@@ -665,14 +703,40 @@ EOF_MAINCONF
         set_conf_val master_switch true "$MAIN_CONF" || echo "master_switch=true" >> "$MAIN_CONF"
     fi
     # 升级后补齐新增的开关；已有配置不覆盖。
-    local new_key
-    for new_key in deep_cleaning engine_lists screen_off_cleaning low_storage_percent; do
+    local new_key new_value
+    for new_key in deep_cleaning screen_off_cleaning low_storage_percent \
+                   data_saver_mode quarantine_enabled quarantine_days \
+                   min_battery_percent charge_only_deep max_temp_c; do
         if ! grep -qE "^[[:space:]]*$new_key[[:space:]]*=" "$MAIN_CONF" 2>/dev/null; then
             new_value=true
-            [ "$new_key" = "low_storage_percent" ] && new_value=10
+            case "$new_key" in
+                low_storage_percent) new_value=10 ;;
+                data_saver_mode) new_value=false ;;
+                quarantine_enabled) new_value=true ;;
+                quarantine_days) new_value=3 ;;
+                min_battery_percent) new_value=20 ;;
+                charge_only_deep) new_value=false ;;
+                max_temp_c) new_value=42 ;;
+            esac
             set_conf_val "$new_key" "$new_value" "$MAIN_CONF" || echo "$new_key=$new_value" >> "$MAIN_CONF"
         fi
     done
+
+    # 旧版 log_purge_size 模板使用 5MB/2MB 这类带 B 的写法，而配置接口只接受 5M/2M。
+    # 在初始化时统一成规范值，避免升级后 WebUI 保存失败或阈值与状态显示不一致。
+    local log_size_raw log_size_norm
+    log_size_raw=$(get_conf_val "log_purge_size" "$MAIN_CONF" "5M")
+    case "$log_size_raw" in
+        512K|512KB) log_size_norm=512K ;;
+        1M|1MB) log_size_norm=1M ;;
+        2M|2MB) log_size_norm=2M ;;
+        5M|5MB) log_size_norm=5M ;;
+        10M|10MB) log_size_norm=10M ;;
+        *) log_size_norm=5M ;;
+    esac
+    if [ "$log_size_raw" != "$log_size_norm" ]; then
+        set_conf_val "log_purge_size" "$log_size_norm" "$MAIN_CONF" || :
+    fi
 
     if [ ! -f "$COUNTER_FILE" ]; then
         init_tmp="$COUNTER_FILE.init.$$"
@@ -680,6 +744,35 @@ EOF_MAINCONF
     fi
     [ -f "$CLEAR_LOG" ] || : > "$CLEAR_LOG"
     [ -f "$HISTORY_LOG" ] || : > "$HISTORY_LOG"
+
+    # 旧版 engine_lists 开关没有任何实际作用（仓库已移除旧程序）。升级时删除，
+    # 清单始终由原生引擎逐条复核；不再保留“看起来可以切回旧版”的假开关。
+    if grep -qE "^[[:space:]]*engine_lists[[:space:]]*=" "$MAIN_CONF" 2>/dev/null; then
+        init_tmp="$MAIN_CONF.migrate.$$"
+        if awk '!/^[[:space:]]*engine_lists[[:space:]]*=/' "$MAIN_CONF" > "$init_tmp" 2>/dev/null; then
+            chmod 644 "$init_tmp" 2>/dev/null
+            if mv -f "$init_tmp" "$MAIN_CONF"; then
+                log_event "$CLEAR_LOG" "[配置迁移] 已移除无效的 engine_lists 开关（名单固定由原生引擎执行）"
+            fi
+        fi
+        rm -f "$init_tmp" 2>/dev/null
+    fi
+
+    # 白名单缺失时必须失败关闭；首次初始化创建空名单，而不是让引擎跳过保护。
+    # 黑名单/MT 名单同样初始化，避免首次清理因文件缺失而报错。
+    for init_tmp in "$WHITELIST" "$BLACKLIST" "$MTLIST"; do
+        [ -e "$init_tmp" ] && continue
+        [ -L "$init_tmp" ] && continue
+        case "$init_tmp" in
+            "$WHITELIST") printf '# AutoPurge Pro 白名单：每行一个包名或绝对路径\n' > "$init_tmp.init.$$" ;;
+            "$BLACKLIST") printf '# AutoPurge Pro 黑名单：每行一个绝对路径\n' > "$init_tmp.init.$$" ;;
+            "$MTLIST") printf '# AutoPurge Pro MT 名单：每行一个绝对路径\n' > "$init_tmp.init.$$" ;;
+        esac
+        if [ -s "$init_tmp.init.$$" ]; then
+            chmod 644 "$init_tmp.init.$$" 2>/dev/null
+            mv -f "$init_tmp.init.$$" "$init_tmp" || rm -f "$init_tmp.init.$$"
+        fi
+    done
 
     if [ ! -f "$FILE_PATHS_CONF" ]; then
         init_tmp="$FILE_PATHS_CONF.init.$$"
@@ -761,12 +854,12 @@ cat_stat_add() {
             split($2, a, ":")
             if (a[1] !~ /^[0-9]+$/) a[1] = 0
             if (a[2] !~ /^[0-9]+$/) a[2] = 0
-            printf "%s=%d:%d\n", $1, a[1] + b, a[2] + n
+            printf "%s=%.0f:%d\n", $1, a[1] + b, a[2] + n
             found = 1
             next
         }
         NF >= 2 { print }
-        END { if (!found) printf "%s=%d:%d\n", c, b, n }
+        END { if (!found) printf "%s=%.0f:%d\n", c, b, n }
     ' "$CAT_STATS" > "$tmp" 2>/dev/null || : > "$tmp"
     chmod 644 "$tmp" 2>/dev/null
     mv -f "$tmp" "$CAT_STATS"
@@ -815,6 +908,10 @@ engine_runclean() {
         echo '{"ok":false,"error":"engine_missing"}'
         return 1
     fi
+    if [ -L "$WHITELIST" ] || [ ! -f "$WHITELIST" ]; then
+        echo '{"ok":false,"error":"whitelist_invalid"}'
+        return 2
+    fi
     tiers=$(engine_tiers "${2:-}")
     ds_sw=$(get_conf_val "data_saver_mode" "$MAIN_CONF" "false")
     [ "$ds_sw" = "true" ] && ds_flag="--data-saver"
@@ -842,11 +939,19 @@ engine_lists() {
     local flag="" list category
     [ "$1" = "apply" ] && flag="--apply"
     if [ "$2" = "mtlist" ]; then list="$MTLIST"; category="mtlist"; else list="$BLACKLIST"; category="blacklist"; fi
-    if [ ! -f "$list" ] || [ ! -x "$ENGINE" ]; then
-        echo "{\"ok\":true,\"dry_run\":true,\"total_size\":0,\"freed_size\":0,\"removed\":0,\"failed\":0,\"blocked\":0,\"categories\":[]}"
-        return 0
+    if [ ! -x "$ENGINE" ]; then
+        echo '{"ok":false,"error":"engine_missing"}'
+        return 1
     fi
-    "$ENGINE" lists --list "$list" --category "$category" $flag --whitelist "$WHITELIST" --limit 200
+    if [ -L "$WHITELIST" ] || [ ! -f "$WHITELIST" ]; then
+        echo '{"ok":false,"error":"whitelist_invalid"}'
+        return 2
+    fi
+    if [ -L "$list" ] || [ ! -f "$list" ]; then
+        echo '{"ok":false,"error":"list_invalid"}'
+        return 1
+    fi
+    "$ENGINE" lists --list "$list" --category "$category" $flag --whitelist "$WHITELIST" --limit 0
 }
 
 sync_module_status() {
@@ -887,71 +992,119 @@ sync_module_prop() { sync_module_status; }
 # ---------------------------------------------------------------- 清理 helpers
 
 clean_apk_packages() {
-    local sw now_str p download_path storage_root
-    sw=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "false")
+    # $1=apply 真删除；dry 只统计。结果写入 STAGE_*，由统一清理账本汇总。
+    local apply="${1:-apply}" sw now_str download_path storage_root list_tmp apk size
+    sw=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "true")
     [ "$sw" = "true" ] || return 0
 
     # 仅清理用户明确配置的下载目录；不扫描其他应用私有缓存/数据目录。
     storage_root=$(get_path_val storage_root "/storage/emulated/0")
     [ -d "$storage_root" ] || storage_root="/sdcard"
     if is_protected_system_path "$storage_root"; then
-        log_event "$CLEAR_LOG" "[APK清理] 跳过受保护的存储根目录: $storage_root"
+        [ "$apply" = "apply" ] && log_event "$CLEAR_LOG" "[APK清理] 跳过受保护的存储根目录: $storage_root"
         return 0
     fi
     download_path=$(get_path_val download "$storage_root/Download")
     if ! path_is_child_of "$download_path" "$storage_root" || path_has_symlink_component "$download_path" "$storage_root"; then
-        log_event "$CLEAR_LOG" "[APK清理] 跳过不在存储根目录内的下载路径: $download_path"
+        [ "$apply" = "apply" ] && log_event "$CLEAR_LOG" "[APK清理] 跳过不在存储根目录内的下载路径: $download_path"
         return 0
     fi
     [ -d "$download_path" ] || return 0
     [ ! -L "$download_path" ] || {
-        log_event "$CLEAR_LOG" "[APK清理] 跳过符号链接目录: $download_path"
+        [ "$apply" = "apply" ] && log_event "$CLEAR_LOG" "[APK清理] 跳过符号链接目录: $download_path"
         return 0
     }
 
+    mkdir -p "$PRIV_DIR" 2>/dev/null
+    list_tmp=$(mktemp "$PRIV_DIR/apk_scan.XXXXXX" 2>/dev/null) || {
+        STAGE_ERROR="temp_file_failed"
+        return 1
+    }
+    find "$download_path" -maxdepth 2 -type f \( -iname "*.apk" -o -iname "*.xapk" -o -iname "*.apks" -o -iname "*.apkm" \) -print > "$list_tmp" 2>/dev/null || :
     now_str=$(date '+%Y-%m-%d %H:%M:%S')
-    find "$download_path" -maxdepth 2 -type f \( -iname "*.apk" -o -iname "*.xapk" -o -iname "*.apks" -o -iname "*.apkm" \) -print 2>/dev/null |
     while IFS= read -r apk; do
         [ -f "$apk" ] && [ ! -L "$apk" ] || continue
         case "$apk" in "$download_path"/*) ;; *) continue ;; esac
-        path_has_symlink_component "$apk" "$storage_root" && continue
-        if rule_conflicts_whitelist "$apk"; then
-            printf '%s %s\n' "$now_str" "[APK清理] 跳过白名单路径: $apk" >> "$CLEAR_LOG"
+        if path_has_symlink_component "$apk" "$storage_root"; then
+            STAGE_REJECTED=$((STAGE_REJECTED + 1))
             continue
         fi
-        if rm -f "$apk" 2>/dev/null; then
-            printf '%s %s\n' "$now_str" "[APK清理] 删除安装包: $apk" >> "$CLEAR_LOG"
-            printf '%s | APK清理 | %s\n' "$now_str" "$apk" >> "$HISTORY_LOG"
+        if rule_conflicts_whitelist "$apk"; then
+            STAGE_REJECTED=$((STAGE_REJECTED + 1))
+            [ "$apply" = "apply" ] && printf '%s %s\n' "$now_str" "[APK清理] 跳过白名单路径: $apk" >> "$CLEAR_LOG"
+            continue
         fi
-    done
+        size=$(wc -c < "$apk" 2>/dev/null | tr -d ' ')
+        case "$size" in ''|*[!0-9]*) size=0 ;; esac
+        STAGE_ITEMS=$((STAGE_ITEMS + 1))
+        if [ "$apply" = "apply" ]; then
+            if rm -f "$apk" 2>/dev/null; then
+                STAGE_SUCCESS=$((STAGE_SUCCESS + 1))
+                STAGE_FREED=$(sum_uint "$STAGE_FREED" "$size")
+                printf '%s %s\n' "$now_str" "[APK清理] 删除安装包: $apk" >> "$CLEAR_LOG"
+                printf '%s | APK清理 | %s\n' "$now_str" "$apk" >> "$HISTORY_LOG"
+            else
+                STAGE_FAILED=$((STAGE_FAILED + 1))
+                printf '%s %s\n' "$now_str" "[APK清理] 删除失败: $apk" >> "$CLEAR_LOG"
+            fi
+        else
+            STAGE_FREED=$(sum_uint "$STAGE_FREED" "$size")
+        fi
+    done < "$list_tmp"
+    rm -f "$list_tmp" 2>/dev/null
+    return 0
 }
 
 
 clean_module_residues() {
-    local sw now_str stale
-    sw=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "false")
+    # $1=apply 真删除；dry 只统计。只处理本模块目录，不触碰其他模块。
+    local apply="${1:-apply}" sw now_str list_tmp stale size
+    sw=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "true")
     [ "$sw" = "true" ] || return 0
 
     # 安全边界：只处理当前 AutoPurge-Pro 模块自身目录。
     # 不扫描其他模块目录，也不触碰 modules_update / service.d / post-fs-data.d。
     [ -n "$MODDIR" ] && [ -d "$MODDIR" ] && [ ! -L "$MODDIR" ] || {
-        log_event "$CLEAR_LOG" "[模块残留] 跳过：模块目录无效或为符号链接"
+        [ "$apply" = "apply" ] && log_event "$CLEAR_LOG" "[模块残留] 跳过：模块目录无效或为符号链接"
         return 0
     }
 
+    mkdir -p "$PRIV_DIR" 2>/dev/null
+    list_tmp=$(mktemp "$PRIV_DIR/module_scan.XXXXXX" 2>/dev/null) || {
+        STAGE_ERROR="temp_file_failed"
+        return 1
+    }
+    find "$MODDIR" -type f \( -name "*.bak" -o -name "*.backup" \) -print > "$list_tmp" 2>/dev/null || :
     now_str=$(date '+%Y-%m-%d %H:%M:%S')
-    find "$MODDIR" -type f \( -name "*.bak" -o -name "*.backup" \) -print 2>/dev/null |
     while IFS= read -r stale; do
         [ -f "$stale" ] && [ ! -L "$stale" ] || continue
         case "$stale" in
             "$MODDIR"/*) ;;
             *) continue ;;
         esac
-        if rm -f "$stale" 2>/dev/null; then
-            printf '%s %s\n' "$now_str" "[模块残留] 删除本模块备份文件: $stale" >> "$CLEAR_LOG"
-            printf '%s | 模块残留 | %s\n' "$now_str" "$stale" >> "$HISTORY_LOG"
+        if path_has_symlink_component "$stale" "$MODDIR" || rule_conflicts_whitelist "$stale"; then
+            STAGE_REJECTED=$((STAGE_REJECTED + 1))
+            continue
         fi
-    done
+        size=$(wc -c < "$stale" 2>/dev/null | tr -d ' ')
+        case "$size" in ''|*[!0-9]*) size=0 ;; esac
+        STAGE_ITEMS=$((STAGE_ITEMS + 1))
+        if [ "$apply" = "apply" ]; then
+            if rm -f "$stale" 2>/dev/null; then
+                STAGE_SUCCESS=$((STAGE_SUCCESS + 1))
+                STAGE_FREED=$(sum_uint "$STAGE_FREED" "$size")
+                printf '%s %s\n' "$now_str" "[模块残留] 删除本模块备份文件: $stale" >> "$CLEAR_LOG"
+                printf '%s | 模块残留 | %s\n' "$now_str" "$stale" >> "$HISTORY_LOG"
+            else
+                STAGE_FAILED=$((STAGE_FAILED + 1))
+                printf '%s %s\n' "$now_str" "[模块残留] 删除失败: $stale" >> "$CLEAR_LOG"
+            fi
+        else
+            STAGE_FREED=$(sum_uint "$STAGE_FREED" "$size")
+        fi
+    done < "$list_tmp"
+    rm -f "$list_tmp" 2>/dev/null
+    return 0
 }
 
 log_mt_output() {
@@ -970,6 +1123,405 @@ log_mt_output() {
                 ;;
         esac
     done
+}
+
+# ---------------------------------------------------------------- 统一清理账本
+# 预览与真实清理都调用这里的阶段函数，再按同一份账本输出摘要。
+
+json_has() {
+    # $1=JSON 文本 $2=字段名；只判断字段是否存在，值可以为 0。
+    printf '%s' "$1" | grep -q "\"$2\"[[:space:]]*:" 2>/dev/null
+}
+
+auto_gate_check() {
+    # 所有自动入口（定时/间隔/熄屏/低空间）共用的电量与温控门禁。
+    # 设置 AUTO_DEFER_REASON/AUTO_DEFER_MESSAGE 并返回 1 表示应顺延。
+    local min_bat max_temp cap temp tpath
+    AUTO_DEFER_REASON=""
+    AUTO_DEFER_MESSAGE=""
+    min_bat=$(get_conf_val "min_battery_percent" "$MAIN_CONF" "20")
+    max_temp=$(get_conf_val "max_temp_c" "$MAIN_CONF" "42")
+    case "$min_bat" in ''|*[!0-9]*) min_bat=20 ;; esac
+    case "$max_temp" in ''|*[!0-9]*) max_temp=42 ;; esac
+    if [ "$min_bat" -gt 0 ] && [ -r /sys/class/power_supply/battery/capacity ]; then
+        cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null | tr -d ' \r\n')
+        case "$cap" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$cap" -lt "$min_bat" ]; then
+                    AUTO_DEFER_REASON="battery_low"
+                    AUTO_DEFER_MESSAGE="当前电量 ${cap}% 低于阈值 ${min_bat}%，顺延自动清理"
+                    return 1
+                fi
+                ;;
+        esac
+    fi
+    if [ "$max_temp" -gt 0 ]; then
+        temp=""
+        for tpath in \
+            /sys/class/power_supply/battery/temp \
+            /sys/class/power_supply/bms/temp \
+            /sys/class/oplus_chg/battery/temp \
+            /sys/class/cms_class/battery_temp; do
+            if [ -r "$tpath" ]; then
+                temp=$(cat "$tpath" 2>/dev/null | tr -d ' \r\n')
+                [ -n "$temp" ] && break
+            fi
+        done
+        case "$temp" in
+            ''|*[!0-9]*) ;;
+            *)
+                # Android battery/temp 通常为 0.1℃；部分内核报 0.001℃。
+                [ "$temp" -gt 2000 ] && temp=$((temp / 100))
+                if [ "$temp" -gt $((max_temp * 10)) ]; then
+                    AUTO_DEFER_REASON="temperature_high"
+                    AUTO_DEFER_MESSAGE="当前电池温度 $((temp / 10))℃ 高于阈值 ${max_temp}℃，顺延自动清理"
+                    return 1
+                fi
+                ;;
+        esac
+    fi
+    return 0
+}
+
+cleanup_reset() {
+    local apply="${1:-dry}"
+    PLAN_FREED_BYTES=0
+    PLAN_ITEMS=0
+    PLAN_REMOVED=0
+    PLAN_REMOVED_DIRS=0
+    PLAN_FAILED=0
+    PLAN_REJECTED=0
+    PLAN_CACHE_TRUNCATED=false
+    PLAN_DEEP_TRUNCATED=false
+    RUN_FREED_BYTES=0
+    RUN_REMOVED=0
+    RUN_REMOVED_DIRS=0
+    CLEAN_CATS_JSON=""
+    CLEAN_SCOPE_JSON=""
+    CLEAN_STAGE_COUNT=0
+    CLEAN_STAGE_ERRORS=0
+    CLEAN_STAGES_SUCCESS=0
+    CLEAN_LAST_ERROR=""
+    CLEAN_FATAL_ERROR=""
+    CLEAN_STATUS_WORD="ok"
+    CLEAN_STATUS_OK=true
+    if [ "$apply" = "apply" ]; then CLEAN_APPLY=true; else CLEAN_APPLY=false; fi
+}
+
+cleanup_stage_vars_reset() {
+    STAGE_ITEMS=0
+    STAGE_SUCCESS=0
+    STAGE_FREED=0
+    STAGE_FAILED=0
+    STAGE_REJECTED=0
+    STAGE_ERROR=""
+}
+
+cleanup_add_scope() {
+    local label="${1:-}"
+    [ -n "$label" ] || return 0
+    [ -n "$CLEAN_SCOPE_JSON" ] && CLEAN_SCOPE_JSON="$CLEAN_SCOPE_JSON,"
+    CLEAN_SCOPE_JSON="$CLEAN_SCOPE_JSON\"$(json_escape "$label")\""
+}
+
+cleanup_append_categories() {
+    # 把引擎摘要里的 categories 条目并入本轮账本。
+    local json="$1" entries entry
+    entries=$(printf '%s' "$json" 2>/dev/null |
+        grep -o '{"category":"[^"]*","label":"[^"]*","size":[0-9]*,"count":[0-9]*,"failed":[0-9]*}' 2>/dev/null)
+    [ -n "$entries" ] || return 0
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        [ -n "$CLEAN_CATS_JSON" ] && CLEAN_CATS_JSON="$CLEAN_CATS_JSON,"
+        CLEAN_CATS_JSON="$CLEAN_CATS_JSON$entry"
+    done <<EOF
+$entries
+EOF
+}
+
+cleanup_append_custom_category() {
+    local id="$1" label="$2" size="${3:-0}" count="${4:-0}" failed="${5:-0}"
+    [ -n "$CLEAN_CATS_JSON" ] && CLEAN_CATS_JSON="$CLEAN_CATS_JSON,"
+    CLEAN_CATS_JSON="$CLEAN_CATS_JSON{\"category\":\"$(json_escape "$id")\",\"label\":\"$(json_escape "$label")\",\"size\":${size:-0},\"count\":${count:-0},\"failed\":${failed:-0}}"
+}
+
+cleanup_sum_categories_count() {
+    # 引擎 categories 的 count 之和；用于名单阶段没有 total_items 的情况。
+    local total
+    total=$(printf '%s' "$1" 2>/dev/null | grep -o '"count":[0-9]*' 2>/dev/null |
+        awk -F: '{ s += $2 } END { printf "%.0f", s + 0 }')
+    case "$total" in ''|*[!0-9]*) total=0 ;; esac
+    printf '%s' "$total"
+}
+
+cleanup_engine_stage() {
+    # $1=runclean|blacklist|mtlist $2=apply|dry $3=日志标签 $4=runclean 的 auto 模式
+    local kind="$1" apply="$2" label="$3" tier_mode="${4:-}" json rc top
+    local freed items failed rejected removed removed_dirs blocked err
+    CLEAN_STAGE_COUNT=$((CLEAN_STAGE_COUNT + 1))
+    case "$kind" in
+        runclean)
+            if [ -n "$tier_mode" ]; then
+                json=$(engine_runclean "$apply" "$tier_mode")
+            else
+                json=$(engine_runclean "$apply")
+            fi
+            rc=$?
+            ;;
+        blacklist|mtlist)
+            json=$(engine_lists "$apply" "$kind")
+            rc=$?
+            ;;
+        *)
+            json='{"ok":false,"error":"invalid_stage"}'
+            rc=2
+            ;;
+    esac
+    if [ "$rc" -ne 0 ] || ! printf '%s' "$json" | grep -q '"ok":true' 2>/dev/null; then
+        err=$(printf '%s' "$json" 2>/dev/null | sed -n 's/.*"error":"\([^"]*\)".*/\1/p' | head -n1)
+        [ -n "$err" ] || err="stage_failed"
+        CLEAN_LAST_ERROR="$err"
+        CLEAN_STAGE_ERRORS=$((CLEAN_STAGE_ERRORS + 1))
+        return 1
+    fi
+    top="${json%%,*\"categories\":*}"
+    case "$kind" in
+        runclean)
+            # runclean 的汇总字段位于 categories 之后；取全文并依赖“最后出现”的计数。
+            top="$json"
+            freed=$(json_num "$json" freed_bytes)
+            if [ "$apply" = "dry" ] && ! json_has "$json" "freed_bytes"; then
+                freed=$(json_num "$json" total_bytes)
+            fi
+            ;;
+        *)
+            if [ "$apply" = "dry" ]; then
+                freed=$(json_num "$top" total_size)
+            else
+                freed=$(json_num "$top" freed_bytes)
+            fi
+            ;;
+    esac
+    items=$(cleanup_sum_categories_count "$json")
+    failed=$(json_num "$top" failed)
+    rejected=$(json_num "$top" rejected)
+    removed=$(json_num "$top" removed)
+    removed_dirs=$(json_num "$top" removed_dirs)
+    blocked=$(json_num "$top" blocked)
+    case "$kind" in
+        blacklist|mtlist) rejected=$((rejected + blocked)) ;;
+    esac
+    cleanup_append_categories "$json"
+    PLAN_FREED_BYTES=$(sum_uint "$PLAN_FREED_BYTES" "$freed")
+    PLAN_ITEMS=$((PLAN_ITEMS + items))
+    PLAN_FAILED=$((PLAN_FAILED + failed))
+    PLAN_REJECTED=$((PLAN_REJECTED + rejected))
+    if [ "$apply" = "apply" ]; then
+        PLAN_REMOVED=$((PLAN_REMOVED + removed))
+        PLAN_REMOVED_DIRS=$((PLAN_REMOVED_DIRS + removed_dirs))
+        engine_accumulate "$json" "$label"
+    fi
+    if [ "$kind" = "runclean" ]; then
+        printf '%s' "$json" | grep -q '"cache_truncated":true' 2>/dev/null && PLAN_CACHE_TRUNCATED=true
+        printf '%s' "$json" | grep -q '"deep_truncated":true' 2>/dev/null && PLAN_DEEP_TRUNCATED=true
+    fi
+    CLEAN_STAGES_SUCCESS=$((CLEAN_STAGES_SUCCESS + 1))
+    return 0
+}
+
+cleanup_record_direct_stage() {
+    # $1=类别 $2=标签 $3=apply|dry；清理函数把结果写入 STAGE_* 全局变量。
+    local id="$1" label="$2" apply="$3"
+    if [ -n "$STAGE_ERROR" ]; then
+        CLEAN_LAST_ERROR="$STAGE_ERROR"
+        CLEAN_STAGE_ERRORS=$((CLEAN_STAGE_ERRORS + 1))
+        return 1
+    fi
+    if [ "$STAGE_ITEMS" -gt 0 ] || [ "$STAGE_FAILED" -gt 0 ]; then
+        cleanup_append_custom_category "$id" "$label" "$STAGE_FREED" "$STAGE_ITEMS" "$STAGE_FAILED"
+    fi
+    PLAN_FREED_BYTES=$(sum_uint "$PLAN_FREED_BYTES" "$STAGE_FREED")
+    PLAN_ITEMS=$((PLAN_ITEMS + STAGE_ITEMS))
+    PLAN_FAILED=$((PLAN_FAILED + STAGE_FAILED))
+    PLAN_REJECTED=$((PLAN_REJECTED + STAGE_REJECTED))
+    if [ "$apply" = "apply" ]; then
+        if [ "$STAGE_ITEMS" -gt 0 ]; then
+            cat_stat_add "$id" "$STAGE_FREED" "$STAGE_ITEMS"
+        fi
+        RUN_FREED_BYTES=$(sum_uint "$RUN_FREED_BYTES" "$STAGE_FREED")
+        RUN_REMOVED=$((RUN_REMOVED + STAGE_SUCCESS))
+        PLAN_REMOVED=$((PLAN_REMOVED + STAGE_SUCCESS))
+    fi
+    CLEAN_STAGES_SUCCESS=$((CLEAN_STAGES_SUCCESS + 1))
+    return 0
+}
+
+cleanup_run_apk_stage() {
+    local apply="$1" sw
+    sw=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "true")
+    [ "$sw" = "true" ] || return 0
+    cleanup_add_scope "下载目录内 APK / XAPK / APKS / APKM 安装包"
+    cleanup_stage_vars_reset
+    clean_apk_packages "$apply"
+    cleanup_record_direct_stage "apk" "APK 安装包" "$apply"
+}
+
+cleanup_run_module_stage() {
+    local apply="$1" sw
+    sw=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "true")
+    [ "$sw" = "true" ] || return 0
+    cleanup_add_scope "本模块目录内的 .bak / .backup 备份"
+    cleanup_stage_vars_reset
+    clean_module_residues "$apply"
+    cleanup_record_direct_stage "module" "模块残留" "$apply"
+}
+
+cleanup_run_quarantine_stage() {
+    local apply="$1" q_days json rc freed purged failed removed removed_dirs
+    q_days=$(get_conf_val "quarantine_days" "$MAIN_CONF" "3")
+    case "$q_days" in 1|3|7|14|30) ;; *) q_days=3 ;; esac
+    cleanup_add_scope "安全隔离区内已到期的条目"
+    CLEAN_STAGE_COUNT=$((CLEAN_STAGE_COUNT + 1))
+    if [ ! -x "$ENGINE" ]; then
+        CLEAN_LAST_ERROR="engine_missing"
+        CLEAN_STAGE_ERRORS=$((CLEAN_STAGE_ERRORS + 1))
+        return 1
+    fi
+    if [ "$apply" = "apply" ]; then
+        json=$("$ENGINE" quarantine purge --dir "$QUARANTINE_DIR" --days "$q_days")
+    else
+        json=$("$ENGINE" quarantine purge --dir "$QUARANTINE_DIR" --days "$q_days" --dry-run)
+    fi
+    rc=$?
+    if [ "$rc" -ne 0 ] || ! printf '%s' "$json" | grep -q '"ok":true' 2>/dev/null; then
+        CLEAN_LAST_ERROR=$(printf '%s' "$json" 2>/dev/null | sed -n 's/.*"error":"\([^"]*\)".*/\1/p' | head -n1)
+        [ -n "$CLEAN_LAST_ERROR" ] || CLEAN_LAST_ERROR="quarantine_failed"
+        CLEAN_STAGE_ERRORS=$((CLEAN_STAGE_ERRORS + 1))
+        return 1
+    fi
+    freed=$(json_num "$json" freed_bytes)
+    purged=$(json_num "$json" purged)
+    failed=$(json_num "$json" failed)
+    removed=$(json_num "$json" removed)
+    removed_dirs=$(json_num "$json" removed_dirs)
+    if [ "$purged" -gt 0 ] || [ "$failed" -gt 0 ]; then
+        cleanup_append_custom_category "quarantine" "隔离区到期" "$freed" "$purged" "$failed"
+    fi
+    PLAN_FREED_BYTES=$(sum_uint "$PLAN_FREED_BYTES" "$freed")
+    PLAN_ITEMS=$((PLAN_ITEMS + purged))
+    PLAN_FAILED=$((PLAN_FAILED + failed))
+    if [ "$apply" = "apply" ]; then
+        PLAN_REMOVED=$((PLAN_REMOVED + removed))
+        PLAN_REMOVED_DIRS=$((PLAN_REMOVED_DIRS + removed_dirs))
+        RUN_FREED_BYTES=$(sum_uint "$RUN_FREED_BYTES" "$freed")
+        RUN_REMOVED=$((RUN_REMOVED + removed))
+        RUN_REMOVED_DIRS=$((RUN_REMOVED_DIRS + removed_dirs))
+    fi
+    CLEAN_STAGES_SUCCESS=$((CLEAN_STAGES_SUCCESS + 1))
+    return 0
+}
+
+cleanup_compute_status() {
+    if [ -n "$CLEAN_FATAL_ERROR" ] || { [ "$CLEAN_STAGE_ERRORS" -gt 0 ] && [ "$CLEAN_STAGES_SUCCESS" -eq 0 ]; }; then
+        CLEAN_STATUS_WORD="error"
+        CLEAN_STATUS_OK=false
+    elif [ "$CLEAN_STAGE_ERRORS" -gt 0 ] || [ "$PLAN_FAILED" -gt 0 ]; then
+        CLEAN_STATUS_WORD="partial"
+        CLEAN_STATUS_OK=true
+    else
+        CLEAN_STATUS_WORD="ok"
+        CLEAN_STATUS_OK=true
+    fi
+}
+
+cleanup_summary_json() {
+    local err_field="" err dry_run=false
+    cleanup_compute_status
+    [ "$CLEAN_APPLY" = "true" ] || dry_run=true
+    err="$CLEAN_FATAL_ERROR"
+    if [ -z "$err" ] && [ "$CLEAN_STATUS_WORD" = "error" ]; then err="$CLEAN_LAST_ERROR"; fi
+    if [ -n "$err" ]; then
+        err_field=",\"error\":\"$(json_escape "$err")\""
+    fi
+    printf '{"ok":%s,"status":"%s","dry_run":%s,"scope":[%s],"categories":[%s],"total_items":%s,"total_bytes":%s,"freed_bytes":%s,"removed":%s,"removed_dirs":%s,"failed":%s,"rejected":%s,"stage_errors":%s,"cache_truncated":%s,"deep_truncated":%s%s}\n' \
+        "$CLEAN_STATUS_OK" "$CLEAN_STATUS_WORD" "$dry_run" "$CLEAN_SCOPE_JSON" "$CLEAN_CATS_JSON" \
+        "${PLAN_ITEMS:-0}" "${PLAN_FREED_BYTES:-0}" "${PLAN_FREED_BYTES:-0}" \
+        "${PLAN_REMOVED:-0}" "${PLAN_REMOVED_DIRS:-0}" "${PLAN_FAILED:-0}" "${PLAN_REJECTED:-0}" \
+        "${CLEAN_STAGE_ERRORS:-0}" "$PLAN_CACHE_TRUNCATED" "$PLAN_DEEP_TRUNCATED" "$err_field"
+}
+
+cleanup_write_summary() {
+    local tmp="$PRIV_DIR/cleanup_summary.$$"
+    mkdir -p "$PRIV_DIR" 2>/dev/null
+    chmod 0700 "$PRIV_DIR" 2>/dev/null
+    cleanup_summary_json > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    chmod 644 "$tmp" 2>/dev/null
+    if ! mv -f "$tmp" "$CLEAN_SUMMARY" 2>/dev/null; then
+        rm -f "$tmp"
+        return 1
+    fi
+    return 0
+}
+
+run_cleanup_stages() {
+    # $1=apply|dry $2=auto|manual|mt。返回 2 表示核心引擎阶段失败，必须停止后续删除。
+    local apply="$1" mode="$2" blacklist_sw mt_sw
+    cleanup_reset "$apply"
+    if [ ! -x "$ENGINE" ]; then
+        CLEAN_STAGE_COUNT=$((CLEAN_STAGE_COUNT + 1))
+        CLEAN_STAGE_ERRORS=$((CLEAN_STAGE_ERRORS + 1))
+        CLEAN_FATAL_ERROR="engine_missing"
+        CLEAN_LAST_ERROR="engine_missing"
+        return 2
+    fi
+    blacklist_sw=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
+    mt_sw=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
+
+    if [ "$mode" = "mt" ]; then
+        cleanup_add_scope "MT 名单"
+        cleanup_engine_stage mtlist "$apply" "MT名单" || :
+        if [ "$CLEAN_LAST_ERROR" = "whitelist_invalid" ]; then
+            CLEAN_FATAL_ERROR="whitelist_invalid"
+            return 2
+        fi
+        return 0
+    fi
+
+    cleanup_add_scope "应用缓存、系统垃圾与可重新下载缓存"
+    if [ "$mode" = "auto" ]; then
+        cleanup_engine_stage runclean "$apply" "引擎清理" "auto" || {
+            CLEAN_FATAL_ERROR="${CLEAN_LAST_ERROR:-engine_failed}"
+            return 2
+        }
+    else
+        cleanup_engine_stage runclean "$apply" "引擎清理" || {
+            CLEAN_FATAL_ERROR="${CLEAN_LAST_ERROR:-engine_failed}"
+            return 2
+        }
+    fi
+
+    if [ "$blacklist_sw" = "true" ]; then
+        cleanup_add_scope "黑名单路径"
+        cleanup_engine_stage blacklist "$apply" "黑名单" || :
+        if [ "$CLEAN_LAST_ERROR" = "whitelist_invalid" ]; then
+            CLEAN_FATAL_ERROR="whitelist_invalid"
+            return 2
+        fi
+    fi
+    if [ "$mt_sw" = "true" ]; then
+        cleanup_add_scope "MT 名单路径"
+        cleanup_engine_stage mtlist "$apply" "MT名单" || :
+        if [ "$CLEAN_LAST_ERROR" = "whitelist_invalid" ]; then
+            CLEAN_FATAL_ERROR="whitelist_invalid"
+            return 2
+        fi
+    fi
+
+    cleanup_run_apk_stage "$apply" || :
+    cleanup_run_module_stage "$apply" || :
+    cleanup_run_quarantine_stage "$apply" || :
+    return 0
 }
 
 # ---------------------------------------------------------------- 清理主流程
@@ -1020,21 +1572,28 @@ do_cleanup() {
     load_whitelist_paths
     sanitize_rule_lists
 
-    if [ "$mode" = "auto" ]; then
-        local master
-        master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
+    local master mt_sw log_sw
+    master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
+    mt_sw=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
+    log_sw=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
+
+    if [ "$mode" = "auto" ] || [ "$mode" = "mt" ]; then
         if [ "$master" = "false" ]; then
-            echo "模块总开关已关闭，跳过本次自动清理"
+            printf '{"status":"deferred","reason":"master_off","message":"模块总开关已关闭，跳过本次自动清理"}\n'
             return 0
         fi
     fi
-
-    local blacklist_sw mt_sw log_sw q_days
-    blacklist_sw=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
-    mt_sw=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
-    log_sw=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
-    q_days=$(get_conf_val "quarantine_days" "$MAIN_CONF" "3")
-    case "$q_days" in ''|*[!0-9]*) q_days=3 ;; esac
+    if [ "$mode" = "mt" ] && [ "$mt_sw" != "true" ]; then
+        printf '{"status":"disabled","reason":"mt_cleaning_off","message":"MT 名单清理开关已关闭，本次未执行"}\n'
+        return 0
+    fi
+    if [ "$mode" = "auto" ]; then
+        if ! auto_gate_check; then
+            log_event "$CLEAR_LOG" "[自动清理] ${AUTO_DEFER_MESSAGE:-电量或温控条件不满足，顺延本次自动清理}"
+            printf '{"status":"deferred","reason":"%s","message":"%s"}\n' "$AUTO_DEFER_REASON" "$(json_escape "$AUTO_DEFER_MESSAGE")"
+            return 0
+        fi
+    fi
 
     local before_dirs before_files before_avail
     before_dirs=$(counter_get "目录")
@@ -1042,51 +1601,18 @@ do_cleanup() {
     before_avail=$(df -Pk /data 2>/dev/null | awk 'NR==2{print $4}')
     case "$before_avail" in ''|*[!0-9]*) before_avail=0 ;; esac
 
-    local result
-    RUN_FREED_BYTES=0
-    RUN_REMOVED=0
-    RUN_REMOVED_DIRS=0
-
     chmod 755 "$ENGINE" "$MODDIR/bin/MTClear" 2>/dev/null
+    RUN_BEFORE_LINES=$(wc -l < "$CLEAR_LOG" 2>/dev/null | tr -d ' ')
+    case "$RUN_BEFORE_LINES" in ''|*[!0-9]*) RUN_BEFORE_LINES=0 ;; esac
 
-    if [ "$mode" = "mt" ]; then
-        result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
-    else
-        # v5.3.0：黑名单与 MT 名单全部由原生引擎逐条过保护规则后执行
-        if [ "$blacklist_sw" = "true" ]; then
-            result=$(engine_lists apply blacklist) && engine_accumulate "$result" "黑名单"
-        fi
-        if [ "$mode" = "manual" ] || [ "$mt_sw" = "true" ]; then
-            result=$(engine_lists apply mtlist) && engine_accumulate "$result" "MT名单"
-        fi
-        # 应用缓存、系统垃圾和深度规则库由引擎一并处理
-        if [ "$mode" = "auto" ]; then
-            result=$(engine_runclean apply auto) && engine_accumulate "$result" "引擎清理"
-        else
-            result=$(engine_runclean apply) && engine_accumulate "$result" "引擎清理"
-        fi
-        [ ! -L "$CLEAN_SUMMARY" ] && printf '%s\n' "$result" > "$CLEAN_SUMMARY" 2>/dev/null
+    run_cleanup_stages apply "$mode"
+    local stage_rc=$?
+    if [ "$stage_rc" -ne 0 ] || [ -n "$CLEAN_FATAL_ERROR" ]; then
+        # 核心引擎阶段失败时不做后续统计/轮转；错误摘要仍然写入，供 UI 显示真实失败。
+        cleanup_write_summary || :
+        cleanup_summary_json
+        return 2
     fi
-
-    # 自动清理过期隔离区条目
-    if [ -x "$ENGINE" ] && [ -d "$QUARANTINE_DIR" ]; then
-        "$ENGINE" quarantine purge --dir "$QUARANTINE_DIR" --days "$q_days" >/dev/null 2>&1
-    fi
-
-    # 原生安全日志轮转（替代旧版 578 KB LogClear）
-    if [ "$log_sw" = "true" ] && [ -x "$ENGINE" ]; then
-        local log_mb
-        log_mb=$(get_conf_val "log_purge_size" "$MAIN_CONF" "5MB" | tr -dc '0-9')
-        case "$log_mb" in ''|0) log_mb=5 ;; esac
-        "$ENGINE" rotate-log "$CLEAR_LOG" --max-mb "$log_mb" >/dev/null 2>&1
-        "$ENGINE" rotate-log "$HISTORY_LOG" --max-mb "$log_mb" >/dev/null 2>&1
-    fi
-
-    # 记录空间趋势快照（供首页 7/30 天折线图使用）
-    record_trend_snapshot
-
-    clean_apk_packages
-    clean_module_residues
 
     # 把本轮 Clear.log 新增的删除记录同步到历史明细
     local before_lines after_lines
@@ -1113,19 +1639,31 @@ do_cleanup() {
     now_str=$(date '+%Y-%m-%d %H:%M:%S')
     update_stats_from_run "$before_dirs" "$before_files" "$before_avail" "$now_str"
     chmod 644 "$HISTORY_LOG" "$COUNTER_FILE" "$CLEAR_LOG" 2>/dev/null
-    # 清理完成并同步历史明细后再轮转，避免影响本轮日志差量解析；按 log_purge_size 配置决定阈值。
-    local log_limit_bytes=5242880
-    case "$(get_conf_val "log_purge_size" "$MAIN_CONF" "5MB" | tr '[:lower:]' '[:upper:]')" in
-        512K|512KB) log_limit_bytes=524288 ;;
-        1M|1MB)     log_limit_bytes=1048576 ;;
-        2M|2MB)     log_limit_bytes=2097152 ;;
-        5M|5MB)     log_limit_bytes=5242880 ;;
-        10M|10MB)   log_limit_bytes=10485760 ;;
-    esac
-    rotate_log_file "$CLEAR_LOG" "$log_limit_bytes"
-    rotate_log_file "$HISTORY_LOG" "$log_limit_bytes"
+    # 空间趋势快照必须在所有阶段（含 APK/模块残留/隔离区到期）完成后写入，
+    # 否则趋势中的 freed_bytes 只包含引擎阶段。
+    record_trend_snapshot
+    # 日志维护开关真正控制轮转；放在历史差量同步之后，避免轮转破坏行数差。
+    if [ "$log_sw" = "true" ]; then
+        local log_limit_bytes=5242880
+        case "$(get_conf_val "log_purge_size" "$MAIN_CONF" "5M" | tr '[:lower:]' '[:upper:]')" in
+            512K|512KB) log_limit_bytes=524288 ;;
+            1M|1MB)     log_limit_bytes=1048576 ;;
+            2M|2MB)     log_limit_bytes=2097152 ;;
+            5M|5MB)     log_limit_bytes=5242880 ;;
+            10M|10MB)   log_limit_bytes=10485760 ;;
+        esac
+        rotate_log_file "$CLEAR_LOG" "$log_limit_bytes" || :
+        rotate_log_file "$HISTORY_LOG" "$log_limit_bytes" || :
+    fi
     sync_module_status
-    printf '{"status":"ok","run_files":%s,"run_dirs":%s,"freed_bytes":%s,"freed_kb":%s,"time":"%s"}\n' "$RUN_RESULT_FILES" "$RUN_RESULT_DIRS" "$RUN_FREED_BYTES" "$RUN_RESULT_FREED_KB" "$now_str"
+    cleanup_write_summary || :
+    cleanup_compute_status
+    cleanup_summary_json
+    case "$CLEAN_STATUS_WORD" in
+        ok) return 0 ;;
+        partial) return 1 ;;
+        *) return 2 ;;
+    esac
 }
 
 run_cleanup() {
@@ -1246,7 +1784,7 @@ EOF_STATS2
 # 重新应用定时设置（WebUI 保存定时后调用）：执行模块目录里的调度脚本。
 apply_schedule_cmd() {
     local out rc
-    out=$(AUTOPURGE_MODDIR="$MODDIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" 2>&1)
+    out=$(AUTOPURGE_MODDIR="$MODDIR" "$SH_BIN" "$MODDIR/bin/Timing_Settings.sh" 2>&1)
     rc=$?
     if [ $rc -eq 0 ]; then
         printf '{"status":"ok","message":"%s"}\n' "$(json_escape "$(printf '%s' "$out" | tail -n1)")"
@@ -1258,8 +1796,30 @@ apply_schedule_cmd() {
 
 # MT 管理器进入前台时由 MTClear 入口调用：用引擎执行 MT 名单。
 mt_list_engine() {
-    local result before_dirs before_files before_avail now_str
+    local master mt_sw before_dirs before_files before_avail now_str rc
     init_env
+    load_whitelist_paths
+    sanitize_rule_lists
+    master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
+    mt_sw=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
+    if [ "$master" = "false" ]; then
+        printf '{"ok":false,"status":"disabled","error":"master_off"}\n'
+        return 0
+    fi
+    if [ "$mt_sw" != "true" ]; then
+        printf '{"ok":false,"status":"disabled","error":"mt_cleaning_off"}\n'
+        return 0
+    fi
+    if [ ! -x "$ENGINE" ]; then
+        cleanup_reset apply
+        CLEAN_STAGE_COUNT=1
+        CLEAN_STAGE_ERRORS=1
+        CLEAN_FATAL_ERROR="engine_missing"
+        CLEAN_LAST_ERROR="engine_missing"
+        cleanup_write_summary || :
+        cleanup_summary_json
+        return 1
+    fi
     if ! acquire_clean_lock; then
         echo '{"ok":false,"error":"already_running"}'
         return 0
@@ -1270,39 +1830,52 @@ mt_list_engine() {
     before_files=$(counter_get "文件")
     before_avail=$(df -Pk /data 2>/dev/null | awk 'NR==2{print $4}')
     case "$before_avail" in ''|*[!0-9]*) before_avail=0 ;; esac
-    RUN_FREED_BYTES=0
-    RUN_REMOVED=0
-    RUN_REMOVED_DIRS=0
-    result=$(engine_lists apply mtlist)
-    printf '%s\n' "$result"
-    case "$result" in
-        *'"ok":true'*'"dry_run":false'*)
-            engine_accumulate "$result" "MT名单"
+    cleanup_reset apply
+    cleanup_add_scope "MT 名单"
+    if cleanup_engine_stage mtlist apply "MT名单"; then
+        if [ "$CLEAN_LAST_ERROR" = "whitelist_invalid" ]; then
+            CLEAN_FATAL_ERROR="whitelist_invalid"
+        else
             now_str=$(date '+%Y-%m-%d %H:%M:%S')
             update_stats_from_run "$before_dirs" "$before_files" "$before_avail" "$now_str"
             sync_module_status
-            ;;
-    esac
+        fi
+    else
+        if [ "$CLEAN_LAST_ERROR" = "whitelist_invalid" ]; then
+            CLEAN_FATAL_ERROR="whitelist_invalid"
+        fi
+    fi
+    cleanup_write_summary || :
+    cleanup_compute_status
+    cleanup_summary_json
     release_clean_lock
     trap - EXIT HUP INT TERM
-    return 0
+    case "$CLEAN_STATUS_WORD" in
+        ok) return 0 ;;
+        partial) return 1 ;;
+        *) return 2 ;;
+    esac
 }
 
 # 一键清理的预览（WebUI 使用）：只统计各类别可清理的大小，不删除任何东西。
 run_clean_cmd() {
+    local rc
     init_env
+    load_whitelist_paths
     if ! acquire_clean_lock; then
         echo '{"ok":false,"error":"already_running"}'
         return 0
     fi
     trap 'release_clean_lock' EXIT
     trap 'release_clean_lock; exit 130' HUP INT TERM
-    local rc
-    engine_runclean dry
+    run_cleanup_stages dry manual
     rc=$?
+    cleanup_compute_status
+    cleanup_summary_json
     release_clean_lock
     trap - EXIT HUP INT TERM
-    return $rc
+    if [ "$rc" -ne 0 ]; then return 2; fi
+    return 0
 }
 
 
@@ -1329,21 +1902,21 @@ apply_services() {
     case "$lowpct" in ''|*[!0-9]*) lowpct=0 ;; esac
 
     if [ "$master" = "false" ]; then
-        AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
-        AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
+        AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" "$SH_BIN" "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
+        AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" "$SH_BIN" "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
     else
         if [ "$timed" = "true" ]; then
-            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" "$SH_BIN" "$MODDIR/bin/Timing_Settings.sh" >/dev/null 2>&1
         else
-            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" "$SH_BIN" "$MODDIR/bin/Timing_Settings.sh" stop >/dev/null 2>&1
         fi
         # 熄屏清理或低空间清理任一开启即启动轻量守护进程（两者解耦）
         if { [ "$screenoff" != "false" ] || [ "$lowpct" -gt 0 ]; } && [ -f "$MODDIR/bin/auto_trigger.sh" ]; then
-            if ! AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '^{"running":true,'; then
-                (trap '' HUP; AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" exec /system/bin/sh "$MODDIR/bin/auto_trigger.sh" run </dev/null >/dev/null 2>&1) &
+            if ! AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" "$SH_BIN" "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '^{"running":true,'; then
+                (trap '' HUP; AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" exec "$SH_BIN" "$MODDIR/bin/auto_trigger.sh" run </dev/null >/dev/null 2>&1) &
             fi
         else
-            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
+            AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" "$SH_BIN" "$MODDIR/bin/auto_trigger.sh" stop >/dev/null 2>&1
         fi
     fi
     sync_module_status
@@ -1396,12 +1969,69 @@ interval_running() {
     esac
 }
 
-# 设备上的 date 是 toybox，不支持 -d，只能自己算：
-# 先求出今天 00:00 的时间戳，再加上目标时分；若已过去就顺延一天。
-daily_next_epoch() {
-    local h="${1:-0}" m="${2:-0}" h2="${3:-}" m2="${4:-}" now hh mm ss today_start target target2
+valid_weekday_spec() {
+    # 与 Timing_Settings.sh 保持同一规则：*、1-7、逗号列表和 1-7 范围（如 1-5）。
+    local value="${1:-*}"
+    [ -z "$value" ] && return 0
+    [ "$value" = "*" ] && return 0
+    case "$value" in *[!0-9,-]*|,*|*,|*-|-*|*--*|*,,*) return 1 ;; esac
+    printf '%s\n' "$value" | awk -F, '
+        {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^[1-7]$/) continue
+                if ($i ~ /^[1-7]-[1-7]$/) {
+                    split($i, r, "-")
+                    if (r[1] <= r[2]) continue
+                }
+                exit 1
+            }
+        }
+    '
+}
+
+weekday_allowed() {
+    # $1=星期配置 $2=1-7（周一至周日）。非法配置返回 1，避免把错误计划当成每天。
+    local spec="${1:-*}" day="$2"
+    [ -z "$spec" ] && spec="*"
+    [ "$spec" = "*" ] && return 0
+    valid_weekday_spec "$spec" || return 1
+    awk -F, -v d="$day" '
+        {
+            for (i = 1; i <= NF; i++) {
+                if ($i == d) exit 0
+                if ($i ~ /^[1-7]-[1-7]$/) {
+                    split($i, r, "-")
+                    if (r[1] <= d && d <= r[2]) exit 0
+                }
+            }
+            exit 1
+        }
+    '
+}
+
+weekday_today() {
+    # 设备上的 date 是 toybox，优先 %u；兼容只支持 %w 的实现。
+    local w
+    w=$(date +%u 2>/dev/null)
+    case "$w" in
+        [1-7]) printf '%s' "$w"; return 0 ;;
+    esac
+    w=$(date +%w 2>/dev/null)
+    case "$w" in
+        0) printf '7' ;;
+        [1-6]) printf '%s' "$w" ;;
+        *) return 1 ;;
+    esac
+}
+
+next_daily_epoch_for() {
+    # $1=时 $2=分 $3=星期配置；返回下一个匹配的本地时间戳（0 表示无法计算）。
+    local h="${1:-0}" m="${2:-0}" spec="${3:-*}" now hh mm ss today_start base_dow
+    local off dow target
     case "$h" in ''|*[!0-9]*) h=0 ;; esac
     case "$m" in ''|*[!0-9]*) m=0 ;; esac
+    [ -z "$spec" ] && spec="*"
+    valid_weekday_spec "$spec" || spec="*"
     now=$(date +%s 2>/dev/null) || { echo 0; return; }
     hh=$(date +%H 2>/dev/null); mm=$(date +%M 2>/dev/null); ss=$(date +%S 2>/dev/null)
     hh=${hh#0}; mm=${mm#0}; ss=${ss#0}
@@ -1409,20 +2039,47 @@ daily_next_epoch() {
     case "$mm" in ''|*[!0-9]*) mm=0 ;; esac
     case "$ss" in ''|*[!0-9]*) ss=0 ;; esac
     today_start=$(( now - hh * 3600 - mm * 60 - ss ))
-    target=$(( today_start + h * 3600 + m * 60 ))
-    [ "$target" -le "$now" ] && target=$(( target + 86400 ))
+    base_dow=$(weekday_today 2>/dev/null)
+    case "$base_dow" in
+        [1-7]) ;;
+        *)
+            # 极少数 date 实现拿不到星期时退回旧算法，只影响“下次执行”的预估显示。
+            target=$(( today_start + h * 3600 + m * 60 ))
+            [ "$target" -le "$now" ] && target=$(( target + 86400 ))
+            echo "$target"
+            return 0
+            ;;
+    esac
+    off=0
+    while [ "$off" -le 7 ]; do
+        dow=$(( (base_dow - 1 + off) % 7 + 1 ))
+        if weekday_allowed "$spec" "$dow"; then
+            target=$(( today_start + off * 86400 + h * 3600 + m * 60 ))
+            if [ "$target" -gt "$now" ]; then
+                echo "$target"
+                return 0
+            fi
+        fi
+        off=$((off + 1))
+    done
+    echo 0
+}
 
-    # 配了第二个时间点时，取两者中最近的一次
+# 设备上的 date 不支持 -d，只能自己算本地日期与星期。
+daily_next_epoch() {
+    local h="${1:-0}" m="${2:-0}" w1="${3:-*}" h2="${4:-}" m2="${5:-}" w2="${6:-*}"
+    local target target2
+    target=$(next_daily_epoch_for "$h" "$m" "$w1")
     case "$h2" in
         ''|*[!0-9]*) ;;
         *)
-            case "$m2" in ''|*[!0-9]*) m2=0 ;; esac
-            target2=$(( today_start + h2 * 3600 + m2 * 60 ))
-            [ "$target2" -le "$now" ] && target2=$(( target2 + 86400 ))
-            [ "$target2" -lt "$target" ] && target="$target2"
+            target2=$(next_daily_epoch_for "$h2" "${m2:-0}" "$w2")
+            if [ "$target2" -gt 0 ] && { [ "$target" -eq 0 ] || [ "$target2" -lt "$target" ]; }; then
+                target="$target2"
+            fi
             ;;
     esac
-    echo "$target"
+    echo "${target:-0}"
 }
 
 interval_next_epoch() {
@@ -1502,6 +2159,7 @@ get_status_json() {
     case "$m1" in ''|*[!0-9]*) m1=0 ;; esac
     [ "$m1" -le 59 ] 2>/dev/null || m1=0
     case "$w1" in *[!0-9,-*]*|'') w1='*' ;; esac
+    valid_weekday_spec "$w1" || w1='*'
     if [ -n "$t2" ]; then
         case "$t2" in *[!0-9]*) t2="" ;; esac
         [ -n "$t2" ] && [ "$t2" -le 23 ] 2>/dev/null || t2=""
@@ -1513,6 +2171,7 @@ get_status_json() {
         m2=""
     fi
     case "$w2" in *[!0-9,-*]*|'') w2='*' ;; esac
+    valid_weekday_spec "$w2" || w2='*'
 
     local dirs files
     dirs=$(counter_get "目录")
@@ -1552,7 +2211,7 @@ get_status_json() {
 
     trigger_last=$(cat "$CONFIG_DIR/Last_auto_clean" 2>/dev/null | tr -d ' \r\n')
     case "$trigger_last" in ''|*[!0-9]*) trigger_last=0 ;; esac
-    if AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" /system/bin/sh "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '^{"running":true,'; then
+    if AUTOPURGE_MODDIR="$MODDIR" AUTOPURGE_CONFIG_DIR="$CONFIG_DIR" "$SH_BIN" "$MODDIR/bin/auto_trigger.sh" status 2>/dev/null | grep -q '^{"running":true,'; then
         trigger_running=true
     else
         trigger_running=false
@@ -1568,7 +2227,7 @@ get_status_json() {
     # daily 模式也要给出下次执行时间，之前这里直接置 0，界面永远显示"尚未计算"
     case "$s_mode" in
         interval) s_next=$(interval_next_epoch) ;;
-        daily)    s_next=$(daily_next_epoch "$t1" "$m1" "$t2" "$m2") ;;
+        daily)    s_next=$(daily_next_epoch "$t1" "$m1" "$w1" "$t2" "$m2" "$w2") ;;
         *)        s_next=0 ;;
     esac
 
@@ -1604,7 +2263,6 @@ get_status_json() {
     "blacklist_cleaning": $blacklistc,
     "apk_cleaning": $apk,
     "deep_cleaning": $deepc,
-    "engine_lists": true,
     "screen_off_cleaning": $screenoff,
     "low_storage_percent": "$lowpct",
     "data_saver_mode": $datasaver,
@@ -2126,44 +2784,77 @@ save_schedule_cmd() {
     # save_schedule interval <n> <minute|hour|day>
     init_env
     local mode="${2:-daily}" tmp="$TIMING_CONF.tmp.$$"
+    local old_h1 old_m1 old_w1 old_h2 old_m2 old_w2 old_iv old_unit
+    local h1 m1 w1 h2 m2 w2 iv unit
     [ ! -L "$TIMING_DIR" ] && [ ! -L "$TIMING_CONF" ] || { echo '{"ok":false,"error":"symlink_rejected"}'; return 1; }
     mkdir -p "$TIMING_DIR" 2>/dev/null
+    case "$mode" in daily|interval) ;; *) echo '{"ok":false,"error":"invalid_mode"}'; return 2 ;; esac
+
+    old_h1=$(get_conf_val "Set_Time1" "$TIMING_CONF" "0")
+    old_m1=$(get_conf_val "Set_minute1" "$TIMING_CONF" "00")
+    old_w1=$(get_conf_val "Set_weekday1" "$TIMING_CONF" "*")
+    old_h2=$(get_conf_val "Set_Time2" "$TIMING_CONF" "")
+    old_m2=$(get_conf_val "Set_minute2" "$TIMING_CONF" "")
+    old_w2=$(get_conf_val "Set_weekday2" "$TIMING_CONF" "*")
+    old_iv=$(get_conf_val "Set_Interval" "$TIMING_CONF" "6")
+    old_unit=$(get_conf_val "Set_Interval_Unit" "$TIMING_CONF" "hour")
+
+    h1="$old_h1"; m1="$old_m1"; w1="$old_w1"
+    h2="$old_h2"; m2="$old_m2"; w2="$old_w2"
+    iv="$old_iv"; unit="$old_unit"
+
     if [ "$mode" = "interval" ]; then
-        local iv="${3:-6}" unit="${4:-hour}"
+        [ "$#" -ge 3 ] && iv="${3:-$old_iv}"
+        [ "$#" -ge 4 ] && unit="${4:-$old_unit}"
         case "$iv" in ''|*[!0-9]*) echo '{"ok":false,"error":"invalid_interval"}'; return 2 ;; esac
-        case "$unit" in minute|hour|day) ;; *) echo '{"ok":false,"error":"invalid_unit"}'; return 2 ;; esac
-        cat > "$tmp" <<EOF_SCH_IV
-# AutoPurge Pro 定时设置
-Set_Mode=interval
-Set_Interval=$iv
-Set_Interval_Unit=$unit
-EOF_SCH_IV
+        case "$unit" in
+            minute) [ "$iv" -ge 10 ] && [ "$iv" -le 1440 ] || { echo '{"ok":false,"error":"invalid_interval"}'; return 2; } ;;
+            hour)   [ "$iv" -ge 1 ] && [ "$iv" -le 720 ] || { echo '{"ok":false,"error":"invalid_interval"}'; return 2; } ;;
+            day)    [ "$iv" -ge 1 ] && [ "$iv" -le 30 ] || { echo '{"ok":false,"error":"invalid_interval"}'; return 2; } ;;
+            *) echo '{"ok":false,"error":"invalid_unit"}'; return 2 ;;
+        esac
     else
-        local h1="${3:-0}" m1="${4:-0}" h2="${5:-}" m2="${6:-}" w1="${7:-*}" w2="${8:-*}"
-        case "$h1" in ''|*[!0-9]*) h1=0 ;; esac
-        case "$m1" in ''|*[!0-9]*) m1=0 ;; esac
-        [ "$h1" -le 23 ] 2>/dev/null || h1=0
-        [ "$m1" -le 59 ] 2>/dev/null || m1=0
-        case "$w1" in *[!0-9,-*]*|'') w1='*' ;; esac
-        case "$w2" in *[!0-9,-*]*|'') w2='*' ;; esac
-        {
-            echo "# AutoPurge Pro 定时设置"
-            echo "Set_Mode=daily"
-            echo "Set_Time1=$h1"
-            printf 'Set_minute1=%02d\n' "$m1"
-            echo "Set_weekday1=$w1"
-            if [ -n "$h2" ]; then
-                case "$h2" in *[!0-9]*) h2="" ;; esac
-                if [ -n "$h2" ] && [ "$h2" -le 23 ] 2>/dev/null; then
-                    case "$m2" in ''|*[!0-9]*) m2=0 ;; esac
-                    [ "$m2" -le 59 ] 2>/dev/null || m2=0
-                    echo "Set_Time2=$h2"
-                    printf 'Set_minute2=%02d\n' "$m2"
-                    echo "Set_weekday2=$w2"
-                fi
-            fi
-        } > "$tmp"
+        [ "$#" -ge 3 ] && h1="${3:-$old_h1}"
+        [ "$#" -ge 4 ] && m1="${4:-$old_m1}"
+        if [ "$#" -ge 5 ]; then h2="${5:-}"; fi
+        if [ "$#" -ge 6 ]; then m2="${6:-}"; fi
+        if [ "$#" -ge 7 ]; then w1="${7:-$old_w1}"; fi
+        if [ "$#" -ge 8 ]; then w2="${8:-$old_w2}"; fi
+        case "$h1" in ''|*[!0-9]*) echo '{"ok":false,"error":"invalid_time"}'; return 2 ;; esac
+        case "$m1" in ''|*[!0-9]*) echo '{"ok":false,"error":"invalid_time"}'; return 2 ;; esac
+        [ "$h1" -ge 0 ] && [ "$h1" -le 23 ] || { echo '{"ok":false,"error":"invalid_time"}'; return 2; }
+        [ "$m1" -ge 0 ] && [ "$m1" -le 59 ] || { echo '{"ok":false,"error":"invalid_time"}'; return 2; }
+        h1=$(printf '%s' "$h1" | sed 's/^0*//'); [ -n "$h1" ] || h1=0
+        m1=$(printf '%s' "$m1" | sed 's/^0*//'); [ -n "$m1" ] || m1=0
+        [ -n "$w1" ] || w1='*'
+        valid_weekday_spec "$w1" || { echo '{"ok":false,"error":"invalid_weekday"}'; return 2; }
+        if [ -n "$h2" ]; then
+            case "$h2" in *[!0-9]*) echo '{"ok":false,"error":"invalid_time"}'; return 2 ;; esac
+            [ "$h2" -ge 0 ] && [ "$h2" -le 23 ] || { echo '{"ok":false,"error":"invalid_time"}'; return 2; }
+            case "$m2" in ''|*[!0-9]*) echo '{"ok":false,"error":"invalid_time"}'; return 2 ;; esac
+            [ "$m2" -ge 0 ] && [ "$m2" -le 59 ] || { echo '{"ok":false,"error":"invalid_time"}'; return 2; }
+            h2=$(printf '%s' "$h2" | sed 's/^0*//'); [ -n "$h2" ] || h2=0
+            m2=$(printf '%s' "$m2" | sed 's/^0*//'); [ -n "$m2" ] || m2=0
+            [ -n "$w2" ] || w2='*'
+            valid_weekday_spec "$w2" || { echo '{"ok":false,"error":"invalid_weekday"}'; return 2; }
+        fi
     fi
+
+    # 保存时同时保留每天时间、星期和间隔字段，切换模式不会悄悄清掉另一套配置。
+    {
+        echo "# AutoPurge Pro 定时设置"
+        echo "Set_Mode=$mode"
+        echo "Set_Interval=$iv"
+        echo "Set_Interval_Unit=$unit"
+        echo "Set_Time1=$h1"
+        printf 'Set_minute1=%02d\n' "$m1"
+        echo "Set_weekday1=$w1"
+        if [ -n "$h2" ]; then
+            echo "Set_Time2=$h2"
+            printf 'Set_minute2=%02d\n' "$m2"
+            echo "Set_weekday2=$w2"
+        fi
+    } > "$tmp"
     chmod 644 "$tmp" 2>/dev/null
     mv -f "$tmp" "$TIMING_CONF" || { rm -f "$tmp"; echo '{"ok":false,"error":"replace_failed"}'; return 1; }
     apply_schedule_cmd
@@ -2319,6 +3010,7 @@ case "$1" in
         run_cleanup "${2:-manual}"
         clean_rc=$?
         echo "done:$clean_rc" > "$CLEAN_STATE" 2>/dev/null
+        exit "$clean_rc"
         ;;
     start_clean)
         start_cleanup "$@"

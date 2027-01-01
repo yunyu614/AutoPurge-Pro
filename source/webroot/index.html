@@ -9,8 +9,8 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>AutoPurge Pro</title>
-  <script src="theme-init.js?v=5330"></script>
-  <link rel="stylesheet" href="style.css?v=5330" />
+  <script src="theme-init.js?v=5400"></script>
+  <link rel="stylesheet" href="style.css?v=5400" />
 </head>
 <body>
 
@@ -19,7 +19,7 @@
     <span class="top-logo">AP</span>
     <div class="top-brand-text">
       <span class="top-name">AutoPurge Pro</span>
-      <span class="top-ver" id="topVersion">v5.3.3</span>
+      <span class="top-ver" id="topVersion">v5.4.0</span>
     </div>
   </div>
   <div class="top-status" id="topStatus"><i class="dot"></i><span>连接中</span></div>
@@ -42,7 +42,7 @@
     <div class="hero">
       <div class="hero-line">
       <h2 id="ovTitle">模块运行中</h2>
-      <button class="btn primary" id="ovCleanBtn" onclick="triggerCleanup('manual')">立即清理</button>
+      <button class="btn primary" id="ovCleanBtn" onclick="triggerCleanup('manual')" disabled>立即清理</button>
     </div>
     <div class="daemon-strip">
       <span class="chip" id="chipMain"><i class="dot"></i>原生引擎</span>
@@ -120,7 +120,7 @@
           <h3>自动清理</h3>
           <p id="autoState">—</p>
         </div>
-        <label class="switch big"><input type="checkbox" id="swMaster" onchange="toggleMaster(this.checked)" /><span></span></label>
+        <label class="switch big"><input type="checkbox" id="swMaster" aria-label="自动清理总开关" onchange="toggleMaster(this.checked)" /><span></span></label>
       </div>
     </div>
 
@@ -134,47 +134,47 @@
         <div class="note">总开关关闭时，这些任务都不会自动执行；手动清理不受影响。</div>
         <div class="row-item">
           <div class="row-text"><h4>黑名单清理</h4><p>按黑名单路径清理缓存与残留</p></div>
-          <label class="switch"><input type="checkbox" id="swBlackClean" onchange="toggleSwitch('blacklist_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swBlackClean" aria-label="黑名单清理" onchange="toggleSwitch('blacklist_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>MT 残留清理</h4><p>按 MT 名单处理回收站与临时文件</p></div>
-          <label class="switch"><input type="checkbox" id="swMtClean" onchange="toggleSwitch('mt_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swMtClean" aria-label="MT 残留清理" onchange="toggleSwitch('mt_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>日志维护</h4><p>达到阈值后轮转，保留最近一份</p></div>
-          <label class="switch"><input type="checkbox" id="swLogClean" onchange="toggleSwitch('log_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swLogClean" aria-label="日志维护" onchange="toggleSwitch('log_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>模块残留</h4><p>只清理本模块目录内的 .bak 备份</p></div>
-          <label class="switch"><input type="checkbox" id="swModResidue" onchange="toggleSwitch('module_residue_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swModResidue" aria-label="模块残留" onchange="toggleSwitch('module_residue_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>APK 清理</h4><p>仅清理下载目录内 APK / XAPK / APKS / APKM（最多两层）</p></div>
-          <label class="switch"><input type="checkbox" id="swApkClean" onchange="toggleSwitch('apk_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swApkClean" aria-label="APK 清理" onchange="toggleSwitch('apk_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>定时清理</h4><p>按设置页的计划时间执行</p></div>
-          <label class="switch"><input type="checkbox" id="swTimed" onchange="toggleSwitch('timed_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swTimed" aria-label="定时清理" onchange="toggleSwitch('timed_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>深度清理</h4><p>清理可重新下载的应用缓存，应用会按需重新下载</p></div>
-          <label class="switch"><input type="checkbox" id="swDeep" onchange="toggleSwitch('deep_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swDeep" aria-label="深度清理" onchange="toggleSwitch('deep_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>省流模式</h4><p>跳过贴图、特效与离线资源等重下流量成本较高的缓存</p></div>
-          <label class="switch"><input type="checkbox" id="swDataSaver" onchange="toggleSwitch('data_saver_mode', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swDataSaver" aria-label="省流模式" onchange="toggleSwitch('data_saver_mode', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>熄屏自动清理</h4><p>手机熄屏 10 分钟后自动清理，两次至少间隔 6 小时</p></div>
-          <label class="switch"><input type="checkbox" id="swScreenOff" onchange="toggleSwitch('screen_off_cleaning', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swScreenOff" aria-label="熄屏自动清理" onchange="toggleSwitch('screen_off_cleaning', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>安全隔离区（回收站）</h4><p>手动勾选删除的文件先移入隔离区保留 N 天，可随时还原</p></div>
-          <label class="switch"><input type="checkbox" id="swQuarantine" onchange="toggleSwitch('quarantine_enabled', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swQuarantine" aria-label="安全隔离区" onchange="toggleSwitch('quarantine_enabled', this.checked)" /><span></span></label>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>仅充电时自动深度清理</h4><p>未充电时自动任务仅执行基础清理，保护续航</p></div>
-          <label class="switch"><input type="checkbox" id="swChargeDeep" onchange="toggleSwitch('charge_only_deep', this.checked)" /><span></span></label>
+          <label class="switch"><input type="checkbox" id="swChargeDeep" aria-label="仅充电时自动深度清理" onchange="toggleSwitch('charge_only_deep', this.checked)" /><span></span></label>
         </div>
         <div class="btn-row" style="margin-top:10px">
           <button class="btn" onclick="applyServices()">应用并启动服务</button>
@@ -209,7 +209,7 @@
         </div>
       </div>
       <div class="filter-row">
-        <input class="input" id="cacheFilter" placeholder="搜索应用名或包名" oninput="onFilterInput()" />
+        <input class="input" id="cacheFilter" aria-label="搜索应用名或包名" placeholder="搜索应用名或包名" oninput="onFilterInput()" />
       </div>
       <div class="scan-hint left" id="cacheHint"></div>
       <div class="app-list" id="appList"><div class="empty">尚未扫描</div></div>
@@ -391,7 +391,7 @@
       <div class="mine-project-top">
         <div class="mine-mark">AP</div>
         <div class="mine-project-title"><h3>AutoPurge Pro</h3><p>Android Root 清理与空间管理</p></div>
-        <span class="mine-version" id="mineVersion">v5.3.3</span>
+        <span class="mine-version" id="mineVersion">v5.4.0</span>
       </div>
       <div class="mine-project-meta">
         <div><span>项目作者</span><strong>liancan</strong></div>
@@ -439,7 +439,7 @@
         <div class="note" id="ruleHint">黑名单里的路径会被清理；白名单里的路径永远不清理。</div>
         <div class="rule-path" id="rulePath">—</div>
         <div class="rule-tools">
-          <input class="input" id="ruleNewPath" placeholder="输入绝对路径，白名单支持包名如 com.tencent.mm" />
+          <input class="input" id="ruleNewPath" aria-label="输入规则路径或白名单包名" placeholder="输入绝对路径，白名单支持包名如 com.tencent.mm" />
           <button class="btn primary" onclick="addRuleItem()">添加</button>
           <button class="btn" onclick="testSingleRule()">试跑</button>
         </div>
@@ -493,13 +493,6 @@
           <div class="row-text"><h4>主题色</h4><p>影响按钮、选中态与强调元素</p></div>
           <div class="palette-row" id="paletteRow"></div>
         </div>
-        <div class="row-item">
-          <div class="row-text"><h4>界面语言</h4><p>部分长说明仍为中文</p></div>
-          <div class="seg small" id="langSeg">
-            <button class="seg-btn" onclick="setLanguage('zh')">中文</button>
-            <button class="seg-btn" onclick="setLanguage('en')">English</button>
-          </div>
-        </div>
       </div>
     </details>
 
@@ -520,22 +513,46 @@
         <div id="schedDailyBox">
           <div class="row-item">
             <div class="row-text"><h4>第一次</h4></div>
-            <input class="input tiny-input" id="schedHour" type="number" min="0" max="23" value="0" />
+            <input class="input tiny-input" id="schedHour" aria-label="第一次执行的小时" type="number" min="0" max="23" value="0" />
             <span class="sep">:</span>
-            <input class="input tiny-input" id="schedMin" type="number" min="0" max="59" value="0" />
+            <input class="input tiny-input" id="schedMin" aria-label="第一次执行的分钟" type="number" min="0" max="59" value="0" />
+          </div>
+          <div class="row-item weekday-row">
+            <div class="row-text"><h4>第一次的星期</h4><p>点选需要执行的星期；全部不选表示每天</p></div>
+            <div class="weekday-picks" id="schedWeek1" role="group" aria-label="第一次执行的星期">
+              <button type="button" class="day-chip active" data-day="1" aria-pressed="true" onclick="toggleWeekday('schedWeek1', 1)">一</button>
+              <button type="button" class="day-chip active" data-day="2" aria-pressed="true" onclick="toggleWeekday('schedWeek1', 2)">二</button>
+              <button type="button" class="day-chip active" data-day="3" aria-pressed="true" onclick="toggleWeekday('schedWeek1', 3)">三</button>
+              <button type="button" class="day-chip active" data-day="4" aria-pressed="true" onclick="toggleWeekday('schedWeek1', 4)">四</button>
+              <button type="button" class="day-chip active" data-day="5" aria-pressed="true" onclick="toggleWeekday('schedWeek1', 5)">五</button>
+              <button type="button" class="day-chip active" data-day="6" aria-pressed="true" onclick="toggleWeekday('schedWeek1', 6)">六</button>
+              <button type="button" class="day-chip active" data-day="7" aria-pressed="true" onclick="toggleWeekday('schedWeek1', 7)">日</button>
+            </div>
           </div>
           <div class="row-item">
             <div class="row-text"><h4>第二次</h4><p>留空表示每天只执行一次</p></div>
-            <input class="input tiny-input" id="schedHour2" type="number" min="0" max="23" placeholder="—" />
+            <input class="input tiny-input" id="schedHour2" aria-label="第二次执行的小时" type="number" min="0" max="23" placeholder="—" />
             <span class="sep">:</span>
-            <input class="input tiny-input" id="schedMin2" type="number" min="0" max="59" placeholder="—" />
+            <input class="input tiny-input" id="schedMin2" aria-label="第二次执行的分钟" type="number" min="0" max="59" placeholder="—" />
+          </div>
+          <div class="row-item weekday-row">
+            <div class="row-text"><h4>第二次的星期</h4><p>填写第二次时间后生效；全部不选表示每天</p></div>
+            <div class="weekday-picks" id="schedWeek2" role="group" aria-label="第二次执行的星期">
+              <button type="button" class="day-chip active" data-day="1" aria-pressed="true" onclick="toggleWeekday('schedWeek2', 1)">一</button>
+              <button type="button" class="day-chip active" data-day="2" aria-pressed="true" onclick="toggleWeekday('schedWeek2', 2)">二</button>
+              <button type="button" class="day-chip active" data-day="3" aria-pressed="true" onclick="toggleWeekday('schedWeek2', 3)">三</button>
+              <button type="button" class="day-chip active" data-day="4" aria-pressed="true" onclick="toggleWeekday('schedWeek2', 4)">四</button>
+              <button type="button" class="day-chip active" data-day="5" aria-pressed="true" onclick="toggleWeekday('schedWeek2', 5)">五</button>
+              <button type="button" class="day-chip active" data-day="6" aria-pressed="true" onclick="toggleWeekday('schedWeek2', 6)">六</button>
+              <button type="button" class="day-chip active" data-day="7" aria-pressed="true" onclick="toggleWeekday('schedWeek2', 7)">日</button>
+            </div>
           </div>
         </div>
         <div id="schedIntervalBox" hidden>
           <div class="row-item">
             <div class="row-text"><h4>每隔</h4></div>
-            <input class="input tiny-input" id="schedIntervalVal" type="number" min="1" max="720" value="6" />
-            <select class="input tiny-input" id="schedIntervalUnit" style="width:auto">
+            <input class="input tiny-input" id="schedIntervalVal" aria-label="间隔数值" type="number" min="1" max="720" value="6" />
+            <select class="input tiny-input" id="schedIntervalUnit" aria-label="间隔单位" style="width:auto" onchange="onIntervalUnitChange()">
               <option value="minute">分钟</option>
               <option value="hour" selected>小时</option>
               <option value="day">天</option>
@@ -558,25 +575,25 @@
       <div class="fold-body">
         <div class="row-item">
           <div class="row-text"><h4>低空间触发阈值</h4><p>可用空间低于该比例时触发清理（0=关闭）</p></div>
-          <select class="input tiny-input" id="selLowStorage" style="width:auto" onchange="setSelectConfig('low_storage_percent', this.value)">
+          <select class="input tiny-input" id="selLowStorage" aria-label="低空间触发阈值" style="width:auto" onchange="setSelectConfig('low_storage_percent', this.value)">
             <option value="0">关闭</option><option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option><option value="30">30%</option>
           </select>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>最低电量保护</h4><p>低于此电量顺延自动清理</p></div>
-          <select class="input tiny-input" id="selMinBattery" style="width:auto" onchange="setSelectConfig('min_battery_percent', this.value)">
+          <select class="input tiny-input" id="selMinBattery" aria-label="最低电量保护" style="width:auto" onchange="setSelectConfig('min_battery_percent', this.value)">
             <option value="0">不限</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option><option value="30">30%</option><option value="40">40%</option>
           </select>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>温控避让阈值</h4><p>电池高于此温度顺延自动清理</p></div>
-          <select class="input tiny-input" id="selMaxTemp" style="width:auto" onchange="setSelectConfig('max_temp_c', this.value)">
+          <select class="input tiny-input" id="selMaxTemp" aria-label="温控避让阈值" style="width:auto" onchange="setSelectConfig('max_temp_c', this.value)">
             <option value="0">不限</option><option value="38">38℃</option><option value="40">40℃</option><option value="42">42℃</option><option value="45">45℃</option>
           </select>
         </div>
         <div class="row-item">
           <div class="row-text"><h4>隔离区保留天数</h4><p>超过天数自动彻底清除</p></div>
-          <select class="input tiny-input" id="selQuarantineDays" style="width:auto" onchange="setSelectConfig('quarantine_days', this.value)">
+          <select class="input tiny-input" id="selQuarantineDays" aria-label="隔离区保留天数" style="width:auto" onchange="setSelectConfig('quarantine_days', this.value)">
             <option value="1">1 天</option><option value="3">3 天</option><option value="7">7 天</option><option value="14">14 天</option><option value="30">30 天</option>
           </select>
         </div>
@@ -611,7 +628,7 @@
       </summary>
       <div class="fold-body">
         <div class="note">
-          默认配置下，一键清理、深度/专项清理、黑名单与 MT 名单均由原生清理引擎逐条复核后执行；关闭「用引擎执行名单」时，名单才会回退到旧版组件。<br /><br />
+          一键清理、深度/专项清理、黑名单与 MT 名单均由原生清理引擎逐条复核后执行。引擎缺失、白名单校验失败或核心阶段失败时，本次清理会报错并停止后续删除，不再回退旧版组件。<br /><br />
           引擎执行前会拒绝：非绝对路径、含 <code>..</code> 段的路径、符号链接、跨挂载点目录、系统核心目录、受保护媒体/数据目录及应用 <code>databases</code>/<code>shared_prefs</code>/<code>no_backup</code>。删除缓存目录时默认保留目录本身，卸载残留与标明 <code>remove</code> 的规则会连同空目录一并删除。<br /><br />
           扫描不跟随符号链接，因此 /data/user/0 与 /data/data 不会被重复统计。
         </div>
@@ -620,7 +637,7 @@
 
     <div class="panel">
       <div class="panel-head"><h3>关于</h3></div>
-      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.3.3</span></div>
+      <div class="row-item"><div class="row-text"><h4>版本</h4></div><span class="val" id="aboutVersion">v5.4.0</span></div>
       <div class="row-item"><div class="row-text"><h4>作者</h4></div><span class="val">liancan</span></div>
       <div class="row-item"><div class="row-text"><h4>项目</h4></div><a class="val link" href="https://github.com/yunyu614/AutoPurge-Pro" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
     </div>
@@ -660,7 +677,7 @@
 </nav>
 
 <div id="toastBox" class="toast">操作成功</div>
-<script src="app.js?v=5330"></script>
-<script src="ui-effects.js?v=5330"></script>
+<script src="app.js?v=5400"></script>
+<script src="ui-effects.js?v=5400"></script>
 </body>
 </html>

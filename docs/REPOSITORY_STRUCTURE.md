@@ -1,6 +1,6 @@
 # 仓库结构与分层治理
 
-本文以 v5.3.3（VersionCode 5330）发布基线为准，说明仓库里每个目录的职责、文中使用的名称、已有的架构问题，以及后续整理时要遵守的规则。
+本文以 v5.4.0（VersionCode 5400）发布基线为准，说明仓库里每个目录的职责、文中使用的名称、已有的架构问题，以及后续整理时要遵守的规则。
 
 ## 术语
 
@@ -17,10 +17,10 @@
 | 规则表 | `source/engine/rules/system_paths.conf`，系统垃圾的规则，带风险级别 |
 | 规则库 | `source/engine/rules/deep_paths.conf`，深度清理和专项清理的规则，带档位和类别 |
 | 名单 | 用户维护的黑名单、MT 名单和白名单，保存在共享存储的配置目录 |
-| 一键清理 | 首页的清理入口，处理基础清理和已开启的深度清理 |
-| 自动清理 | 由定时任务、熄屏触发或空间不足触发的清理，执行内容与一键清理相同 |
+| 一键清理 | 首页的清理入口，按当前开关处理基础/深度清理、名单、安装包、模块备份与到期隔离区 |
+| 自动清理 | 由定时任务、熄屏或空间不足触发，与一键清理共用计划和执行阶段；MT 专用入口只处理 MT 名单 |
 | 候选 | 扫描找出的、尚未删除的条目 |
-| 保护检查 | 删除前对每一条路径执行的规则匹配、目录保护、白名单和运行状态判断 |
+| 保护检查 | 删除前对每一条路径执行的规则匹配、目录保护、白名单、隔离区元数据与运行状态判断 |
 
 ## 目录职责
 
@@ -41,14 +41,12 @@
 | `source/bin/Timing_Settings.sh` | 定时调度入口 | 随模块安装，只从模块目录执行；模块目录按脚本位置推导 |
 | `source/bin/interval_daemon.sh` | 按间隔调度的守护进程 | 与每天定时共用同一个清理入口 |
 | `source/bin/auto_trigger.sh` | 熄屏和空间不足触发的守护进程 | 只调用统一的清理入口 |
-| `source/bin/MTClear` | MT 名单的执行入口脚本 | 默认交给引擎；`engine_lists=false` 时调用 `MTClear.legacy` |
-| `source/bin/MainControl`、`SmartClear`、`LogClear`、`TimingClear`、`MTClear.legacy` | 没有源码的旧版程序 | 按兼容层管理，见下文“已有的架构问题” |
+| `source/bin/MTClear` | MT 名单的执行入口脚本 | 固定交给引擎，不再保留旧版回退 |
 | `source/engine/autopurge_scan.c` | 引擎源码 | 扫描与删除分开；保护检查必须在执行端 |
 | `source/engine/rules/` | 规则表和规则库 | 规则是数据，不在 WebUI 或控制脚本里重复维护 |
 | `source/webroot/` | WebUI 的页面、交互和样式 | 只负责展示、选择和调用控制脚本，不直接删除文件 |
 | `source/Configuration_File/` | 首次安装时复制到配置目录的模板 | 只是模板；运行期的配置以配置目录为准 |
-| `source/lib/` | 旧版程序运行需要的库 | 只保留运行必需的库 |
-| `tests/` | 引擎行为测试、真机沙箱测试、安装包检查 | 改动删除逻辑时同步更新测试 |
+| `tests/` | 引擎、控制脚本与 WebUI 主机回归测试，规则 lint，真机沙箱测试和安装包检查 | 改动删除、调度或界面行为时同步更新测试 |
 
 ## 运行时的文件位置
 
@@ -65,18 +63,13 @@
 
 `autopurge_ctl.sh` 同时处理配置读写、统计、任务锁、后台任务、服务编排、状态查询和命令分发。后续可以按配置、调度、任务、兼容清理逐步拆分，但拆分时不要改变对 WebUI 暴露的命令名称与 JSON 字段。
 
-### 2. 旧版程序仍然存在
+### 2. 升级兼容清理仍在控制脚本中
 
-`MainControl`、`SmartClear`、`LogClear` 三个常驻程序和 `TimingClear`、`MTClear.legacy` 两个清理程序没有源码，仓库无法重新构建它们。
-
-- 三个常驻程序仍由服务编排启动：`MainControl` 按配置开关启动和停止另外两个，`SmartClear` 在 MT 管理器进入前台时调用 `MTClear`，`LogClear` 按大小清理日志。
-- 黑名单和 MT 名单默认由引擎执行（`engine_lists=true`）。只有用户把它设为 `false` 时，`TimingClear` 和 `MTClear.legacy` 才会运行。
-
-移除这些程序之前，需要先确认它们的行为、为替代实现补齐测试、保证升级保留用户配置，并在测试设备上完成定时、手动、开关切换、重启和卸载的回归。
+安装包已经移除 `MainControl`、`SmartClear`、`LogClear`、`TimingClear`、`MTClear.legacy` 和旧库；升级流程仍会清理设备上残留的旧进程与无效 `engine_lists` 配置，并保留用户的开关、名单、定时和历史。修改这部分时要保持升级幂等，不能把兼容清理误当成当前清理入口，也不要重新引入没有源码的可执行文件。
 
 ### 3. 引擎只能在 Android 上运行
 
-引擎是 ARM64 的 Android 程序，用 Android NDK 编译。发布工作流使用固定版本的 NDK；`source/engine/build.sh` 用于本地构建，需要相同的目标平台。不要用其它编译环境的产物替换仓库里的引擎。
+发布包中的引擎是 ARM64 的 Android 程序，用 Android NDK 编译。发布工作流使用固定版本的 NDK；`source/engine/build.sh` 用于本地构建，需要相同的目标平台。CI 另用主机编译器构建同一份源码来运行行为测试，但主机产物只能用于测试和静态检查，不能替换仓库里分发的 Android 引擎。
 
 ### 4. 版本号写在多个文件里
 
@@ -97,14 +90,12 @@ source/
 │   ├── autopurge_ctl.sh        # 对外的命令入口
 │   ├── lib/                    # 配置、路径、日志的公共函数
 │   ├── commands/               # 扫描、清理、状态、配置、任务
-│   ├── scheduler/              # 每天定时与按间隔调度
-│   └── legacy/                 # 尚未替代的旧版程序
+│   └── scheduler/              # 每天定时与按间隔调度
 ├── engine/
 │   ├── autopurge_scan.c
 │   └── rules/
 ├── webroot/
-├── Configuration_File/
-└── lib/
+└── Configuration_File/
 ```
 
 不要为了目录整齐而移动运行时路径、模块入口或配置目录。

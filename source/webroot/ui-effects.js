@@ -1,4 +1,4 @@
-/* AutoPurge Pro UI Effects (v5.3.1)
+/* AutoPurge Pro UI Effects (v5.4.0)
  *
  * Text is application data, never an animation buffer. app.js writes the exact
  * result immediately; decorative motion may only touch opacity/position of
@@ -42,8 +42,8 @@
     // A short fade draws attention to the new value without changing its text,
     // width or layout. The final text is already present when this starts.
     var fade = el.animate(
-      [{ opacity: 0.45 }, { opacity: 1 }],
-      { duration: 220, easing: "ease-out" }
+      [{ opacity: 0.55 }, { opacity: 1 }],
+      { duration: 140, easing: "ease-out" }
     );
     lastFade.set(el, fade);
   }

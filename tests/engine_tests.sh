@@ -27,6 +27,7 @@ WL="$WORK/whitelist.conf"
 
 cleanup() {
     rm -rf "$PKG_DIR" "$DE_DIR" "$EXT_DIR" "$LIST" "$WORK"
+    rm -rf /data/media/0/AutoPurgeTest
     rm -rf /data/anr /data/log /data/system/dropbox
     rm -f /data/system/keep.txt
     rmdir /data/system 2>/dev/null || true
@@ -284,6 +285,81 @@ printf 'secret-video' > /data/media/0/.neoplayer_private/test_vault.priv
 printf '/data/media/0/.neoplayer_private/test_vault.priv\n' | "$BIN" clean --apply --whitelist /dev/null > "$WORK/vault_clean.json"
 check "hidden root vault protected from manual clean" exists /data/media/0/.neoplayer_private/test_vault.priv
 rm -rf /data/media/0/.neoplayer_private
+
+echo "== 8. whitelist descendants, fail-closed loading, quarantine integrity"
+mkdir -p "$PKG_DIR/cache"
+mk "$PKG_DIR/cache/keep-descendant.txt" keep-desc
+mk "$PKG_DIR/cache/drop-descendant.txt" drop-desc
+printf '%s\n' "$PKG_DIR/cache/keep-descendant.txt" > "$WL"
+printf '%s\n' "$PKG_DIR/cache" | "$BIN" clean --apply --whitelist "$WL" --rules "$SYSRULES" > "$WORK/wl_desc.json"
+check "whitelisted descendant kept" exists "$PKG_DIR/cache/keep-descendant.txt"
+check "sibling descendant removed" gone "$PKG_DIR/cache/drop-descendant.txt"
+: > "$WL"
+
+mk "$PKG_DIR/cache/missing-wl.txt" missing-wl
+set +e
+printf '%s\n' "$PKG_DIR/cache" | "$BIN" clean --apply --whitelist "$WORK/no-such-whitelist" --rules "$SYSRULES" > "$WORK/wl_missing.json" 2>"$WORK/wl_missing.err"
+rc=$?
+set -e
+check "missing whitelist fails closed" [ "$rc" -eq 2 ]
+check "missing whitelist leaves data" exists "$PKG_DIR/cache/missing-wl.txt"
+
+: > "$WORK/wl_overflow.conf"
+i=1
+while [ "$i" -le 1025 ]; do
+    printf '/data/user/0/com.autopurge.test/cache/f%04d\n' "$i" >> "$WORK/wl_overflow.conf"
+    i=$((i + 1))
+done
+set +e
+printf '%s\n' "$PKG_DIR/cache" | "$BIN" clean --apply --whitelist "$WORK/wl_overflow.conf" --rules "$SYSRULES" > "$WORK/wl_overflow.json" 2>"$WORK/wl_overflow.err"
+rc=$?
+set -e
+check "overflow whitelist fails closed" [ "$rc" -eq 2 ]
+check "overflow whitelist leaves data" exists "$PKG_DIR/cache/missing-wl.txt"
+
+QROOT="$WORK/qroot"
+mkdir -p /data/media/0/AutoPurgeTest
+QFILE=/data/media/0/AutoPurgeTest/qfile.txt
+mk "$QFILE" quarantine-payload
+set +e
+printf '%s\n' "$QFILE" | "$BIN" quarantine move --dir "$QROOT" --whitelist "$WORK/no-such-whitelist" --packages "$LIST" > "$WORK/qmove_missing.json" 2>"$WORK/qmove_missing.err"
+rc=$?
+set -e
+check "quarantine missing whitelist fails closed" [ "$rc" -eq 2 ]
+check "quarantine missing whitelist leaves source" exists "$QFILE"
+
+mkdir -p "$PKG_DIR/cache"
+mk "$PKG_DIR/cache/qkeep.txt" qkeep
+printf '%s\n' "$PKG_DIR/cache/qkeep.txt" > "$WL"
+printf '%s\n' "$PKG_DIR/cache" | "$BIN" quarantine move --dir "$QROOT" --whitelist "$WL" --packages "$LIST" --rules "$SYSRULES" > "$WORK/qmove_desc.json"
+check "quarantine rejects whitelist descendant" exists "$PKG_DIR/cache/qkeep.txt"
+: > "$WL"
+
+printf '%s\n' "$QFILE" | "$BIN" quarantine move --dir "$QROOT" --whitelist "$WL" --packages "$LIST" --rules "$SYSRULES" > "$WORK/qmove.json"
+check "quarantined source moved away" gone "$QFILE"
+QID="$(ls "$QROOT" | head -n 1)"
+check "quarantine metadata created" exists "$QROOT/$QID/meta.tsv"
+
+# 篡改元数据指向受保护路径：恢复必须拒绝，且不能动 payload
+printf '/data/system/keep.txt\t1\t%s\t0\n' "$(date +%s)" > "$QROOT/$QID/meta.tsv"
+set +e
+"$BIN" quarantine restore --dir "$QROOT" "$QID" --rules "$SYSRULES" --packages "$LIST" > "$WORK/qrestore_tamper.json"
+set -e
+check "tampered restore rejected" python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("error")=="unsafe_target" else 1)' "$WORK/qrestore_tamper.json"
+check "tampered restore keeps payload" exists "$QROOT/$QID/payload"
+
+# 元数据损坏时 purge 必须跳过，不能当作已过期立即删除
+printf 'garbage\n' > "$QROOT/$QID/meta.tsv"
+"$BIN" quarantine purge --dir "$QROOT" --days 0 > "$WORK/qpurge_bad.json"
+check "purge keeps corrupt metadata entry" exists "$QROOT/$QID/payload"
+check "purge reports skipped" python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("purged")==0 and d.get("skipped",0)>=1 else 1)' "$WORK/qpurge_bad.json"
+
+# 修复元数据后可以正常恢复
+printf '%s\t%s\t%s\t0\n' "$QFILE" "$(wc -c < "$QROOT/$QID/payload" | tr -d ' ')" "$(date +%s)" > "$QROOT/$QID/meta.tsv"
+"$BIN" quarantine restore --dir "$QROOT" "$QID" --rules "$SYSRULES" --packages "$LIST" > "$WORK/qrestore.json"
+check "valid restore returns file" exists "$QFILE"
+check "restore cleanup removes entry" gone "$QROOT/$QID"
+check "restore preserves content" sh -c "grep -q quarantine-payload '$QFILE'"
 
 echo
 echo "engine tests: $pass passed, $fail failed"

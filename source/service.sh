@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 开机启动脚本 (v5.3.1)
+# AutoPurge Pro 开机启动脚本 (v5.4.0)
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
 

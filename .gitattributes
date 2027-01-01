@@ -12,9 +12,4 @@
 *.css text eol=lf
 *.svg text eol=lf
 *.so binary
-source/bin/LogClear binary
-source/bin/MTClear.legacy binary
-source/bin/MainControl binary
-source/bin/SmartClear binary
-source/bin/TimingClear binary
 source/engine/autopurge_scan binary
