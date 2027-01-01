@@ -1,4 +1,4 @@
-/* AutoPurge Pro UI Effects (v5.4.1)
+/* AutoPurge Pro UI Effects (v5.4.2)
  *
  * Text is application data, never an animation buffer. app.js writes the exact
  * result immediately; decorative motion may only touch opacity/position of

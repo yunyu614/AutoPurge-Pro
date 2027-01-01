@@ -14,7 +14,7 @@ CFG="$T/config"
 mkdir -p "$MOD/bin" "$MOD/engine/rules" "$CFG/名单配置" "$CFG/自定义定时设置" \
   "$T/storage/Download/nested" "$T/priv" "$T/quarantine"
 cp "$REPO/source/bin/autopurge_ctl.sh" "$MOD/bin/autopurge_ctl.sh"
-printf 'id=Clear_Rubbish\nname=AutoPurge Pro\nversion=v5.4.1\nversionCode=5410\ndescription=test\n' > "$MOD/module.prop"
+printf 'id=Clear_Rubbish\nname=AutoPurge Pro\nversion=v5.4.2\nversionCode=5420\ndescription=test\n' > "$MOD/module.prop"
 : > "$MOD/engine/rules/system_paths.conf"
 : > "$MOD/engine/rules/deep_paths.conf"
 

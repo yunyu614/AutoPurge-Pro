@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 自动触发守护进程 (v5.4.1)
+# AutoPurge Pro 自动触发守护进程 (v5.4.2)
 # 支持：
 #   1. 熄屏持续 10 分钟后自动清理（两次至少间隔 6 小时）
 #   2. 可用空间低于 low_storage_percent 时在熄屏期触发（独立于熄屏开关，两次至少间隔 1 小时）

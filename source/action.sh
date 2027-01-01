@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 模块快捷清理入口 (v5.4.1)
+# AutoPurge Pro 模块快捷清理入口 (v5.4.2)
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
 
