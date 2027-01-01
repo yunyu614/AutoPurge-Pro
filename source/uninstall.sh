@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 卸载清理脚本 (v5.4.0)
+# AutoPurge Pro 卸载清理脚本 (v5.4.1)
 # 停止模块自身所有守护进程与活动清理任务；保留用户配置与历史记录。
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH

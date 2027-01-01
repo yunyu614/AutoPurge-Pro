@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# AutoPurge Pro 定时/自动清理统一入口 (v5.4.0)
+# AutoPurge Pro 定时/自动清理统一入口 (v5.4.1)
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
 

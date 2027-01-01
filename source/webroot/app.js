@@ -104,7 +104,8 @@ function newTierState() {
 }
 
 /* ---------- 桥接 ---------- */
-/* KernelSU 官方 WebUI 桥：exec(command, options, callback)，moduleInfo() 返回 JSON 字符串。
+/* KernelSU 官方 WebUI 桥：exec(command, optionsJson, callbackFuncName)，moduleInfo() 返回 JSON 字符串。
+ * options 必须序列化为 JSON 字符串：KernelSU 桥内直接调用 JSONObject(options)。
  * APatch 提供 KernelSU 兼容桥；MMRL 只在用户主动启用其高级 API 时才提供兼容执行入口，
  * 这里不做未经确认的全局对象猜测，未连接时明确显示“预览模式”。 */
 function readBridgeModuleDir(obj) {
@@ -164,7 +165,7 @@ function execDirect(cmd, timeoutMs = 25000) {
     window[cb] = (e, o, s) => finish({ errno: Number(e || 0), stdout: o || "", stderr: s || "" });
     setTimeout(() => finish({ errno: 124, stdout: "", stderr: "超时" }), timeoutMs);
     try {
-      const ret = Bridge.obj.exec(`${CMD_PREFIX}${cmd}`, { cwd: "/" }, cb);
+      const ret = Bridge.obj.exec(`${CMD_PREFIX}${cmd}`, JSON.stringify({ cwd: "/" }), cb);
       if (typeof ret === "string" && !done) finish({ errno: 0, stdout: ret, stderr: "" });
     } catch (e) {
       finish({ errno: 1, stdout: "", stderr: String(e && e.message ? e.message : e) });

@@ -35,7 +35,8 @@ assert.match(doc.getElementById("bridgeTitle").textContent, /预览模式/);
 assert.equal(ev("detectBridge()"), false);
 assert.equal(window.document.getElementById("topVersion").textContent, expectedVersion);
 
-// 2. Official KernelSU bridge: moduleInfo() is a JSON string, exec options are an object.
+// 2. Official KernelSU bridge: moduleInfo() is a JSON string and exec options
+// must be a JSON string (KernelSU calls JSONObject(options) natively).
 assert.equal(ev("readBridgeModuleDir({ info: { moduleDir: '/data/adb/modules/Clear_Rubbish/' } })"),
   "/data/adb/modules/Clear_Rubbish");
 assert.equal(ev("readBridgeModuleDir({ moduleInfo: () => JSON.stringify({ moduleDir: '/data/adb/modules/Clear_Rubbish' }) })"),
@@ -44,6 +45,10 @@ assert.equal(ev("readBridgeModuleDir({ moduleInfo: () => '{bad json' })"), "");
 window.ksu = {
   moduleInfo: () => JSON.stringify({ moduleDir: "/data/adb/modules/Clear_Rubbish" }),
   exec: (cmd, opts, cb) => {
+    if (typeof opts !== "string") throw new TypeError("KernelSU options must be a JSON string");
+    JSON.parse(opts);
+    if (typeof cb !== "string" || typeof window[cb] !== "function")
+      throw new TypeError("KernelSU requires a registered callback name");
     window.__lastCmd = cmd;
     window.__lastOpts = opts;
     window.__cb = cb;
@@ -53,8 +58,10 @@ assert.equal(ev("detectBridge()"), true);
 assert.equal(ev("__ui.Bridge.name"), "ksu");
 assert.equal(ev("detectBridge()"), true);
 const direct = ev("execDirect('printf ok', 500)");
-assert.equal(typeof window.__lastOpts, "object");
-assert.equal(window.__lastOpts.cwd, "/");
+assert.equal(typeof window.__lastOpts, "string");
+assert.deepEqual(JSON.parse(window.__lastOpts), { cwd: "/" });
+assert.equal(typeof window.__cb, "string");
+assert.equal(typeof window[window.__cb], "function");
 assert.ok(window.__lastCmd.includes("printf ok"));
 window[window.__cb](0, '{"ok":true}', "");
 const directRes = await direct;

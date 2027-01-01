@@ -1,8 +1,20 @@
 # AutoPurge Pro 更新记录
 
-当前发布基线：**v5.4.0 · VersionCode 5400 · 模块 ID `Clear_Rubbish`**。
+当前发布基线：**v5.4.1 · VersionCode 5410 · 模块 ID `Clear_Rubbish`**。
 
 本文件同时作为 KernelSU Release 的更新说明来源。实际安装版本以 ZIP 根目录中的 `module.prop` 为准。
+
+## v5.4.1
+
+### KernelSU WebUI 桥接修复
+
+- **修复 WebUI 所有操作读取失败**：v5.4.0 将 `cwd` 选项作为对象直接传给 KernelSU 的 `exec`，桥接内部执行 `JSONObject(options)` 时抛出 `JSONException`，导致状态读取、清理预览以及所有按钮命令都失败。现按官方接口把 options 序列化为 JSON 字符串后再传入。
+- **补强桥接契约回归测试**：WebUI 测试假桥现在会拒绝非字符串 options、要求回调名已在 `window` 注册，并校验 options 解析后为 `{"cwd":"/"}`；防止主机测试再次把错误参数形式当成正确契约。
+- **说明**：v5.4.0 因该回归已撤回；v5.4.1 保留 v5.4.0 的其余功能与安全改动，版本码提升至 5410（高于 KernelSU 目录记录的 5400），用于恢复更新。
+
+### 兼容、文档与测试
+
+- **验证范围**：修复依据真机 KernelSU 日志和官方接口签名定位；CI 增加严格桥接契约检查，但完整 WebUI 端到端操作仍以真机复测为准。
 
 ## v5.4.0
 
@@ -27,7 +39,7 @@
 
 ### 兼容、文档与测试
 
-- **Root 管理器兼容说明**：按 KernelSU 官方接口使用 JSON 形式的 `moduleInfo()` 与对象形式的 `exec` 参数；明确 APatch 需兼容桥接、MMRL 需启用其高级 KernelSU API、标准 Magisk 无模块 WebUI，且 APatch/MMRL/Magisk 与多用户环境尚未完成真机验证。
+- **Root 管理器兼容说明**：按 KernelSU 官方接口使用 JSON 形式的 `moduleInfo()`，`exec` 的 options 使用 JSON 字符串（v5.4.0 误传对象导致 WebUI 不可用，已在 v5.4.1 修复）；明确 APatch 需兼容桥接、MMRL 需启用其高级 KernelSU API、标准 Magisk 无模块 WebUI，且 APatch/MMRL/Magisk 与多用户环境尚未完成真机验证。
 - **版本与许可表述**：版本基线更新为 v5.4.0（5400），模块描述改为源码公开的非商业许可（PolyForm Noncommercial 1.0.0），移除已不存在的旧版二进制条目和过期文档说法。
 - **自动化回归**：CI 新增主机引擎编译与行为测试、控制脚本回归（配置迁移、计划/执行、致命失败、白名单失败关闭、MT 开关、定时、清理锁、名单净化、卸载保留）、JSDOM WebUI 回归和版本/元数据/无障碍门禁；继续使用 NDK 27.2.12479018 重建 ARM64 引擎并检查 Bionic 链接、TLS 对齐和 KernelSU 安装包结构。
 - **验证范围**：自动化结果均来自主机或构建环境，不等同于真机验收；SELinux、ROM 差异、WebUI 桥接和自动触发实际运行仍需在设备上确认。
