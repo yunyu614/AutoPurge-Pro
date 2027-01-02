@@ -274,7 +274,7 @@ function switchPage(id) {
   const seq = ++_pageNavSeq;
   const go = () => {
     if (seq !== _pageNavSeq) return;
-    if (id === "overview") { refreshOverview(); loadOneTapPreview(); }
+    if (id === "overview") { refreshOverview(); previewOnOverview(); }
     if (id === "clean") loadDeepSwitch();
     if (id === "rules") loadRuleFile();
     if (id === "settings") loadSchedule();
@@ -2327,8 +2327,44 @@ async function resetStats() {
 /* ---------- 一键清理的预览（概览） ---------- */
 /* run_clean 只统计不删除，约 3 秒。同一时刻只跑一次，结果缓存 30 秒；
  * 清理进行期间不再预演，避免和清理任务抢同一把锁。 */
-const ONETAP = { busy: false, at: 0, data: null, error: "", running: false };
+const ONETAP = { busy: false, at: 0, data: null, error: "", running: false, fromCache: false };
 const ONETAP_CACHE_MS = 30000;
+const ONETAP_STORE = "autopurge_pro_onetap_v1";
+
+/* 上次预览结果落盘：进页面先显示上次结果，后台空闲再刷新，避免一打开就跑引擎扫描卡住操作 */
+function onetapRestore() {
+  try {
+    const raw = localStorage.getItem(ONETAP_STORE);
+    if (!raw) return;
+    const o = JSON.parse(raw);
+    if (o && o.data && typeof o.data === "object" && o.at) {
+      ONETAP.data = o.data;
+      ONETAP.at = Number(o.at) || 0;
+      ONETAP.fromCache = true;
+    }
+  } catch (_) {}
+}
+function onetapPersist() {
+  try {
+    if (ONETAP.data && ONETAP.at) {
+      localStorage.setItem(ONETAP_STORE, JSON.stringify({ at: ONETAP.at, data: ONETAP.data }));
+    }
+  } catch (_) {}
+}
+
+/* 空闲时再刷新预览：浏览器空闲回调，1.2-2.5 秒内一定执行；不支持时退回定时器 */
+function scheduleIdlePreview(timeoutMs) {
+  const run = () => { if (!ONETAP.running) loadOneTapPreview(true); };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: timeoutMs || 2000 });
+  else setTimeout(run, timeoutMs || 1200);
+}
+
+/* 进入首页：有缓存先画出来（0 exec），过期才安排空闲刷新 */
+function previewOnOverview() {
+  if (ONETAP.data) renderOneTapPreview();
+  if (ONETAP.data && Date.now() - ONETAP.at < ONETAP_CACHE_MS) return;
+  scheduleIdlePreview(1500);
+}
 
 async function loadOneTapPreview(force) {
   if (!Bridge.ready || ONETAP.busy || ONETAP.running) return;
@@ -2337,12 +2373,15 @@ async function loadOneTapPreview(force) {
   ONETAP.error = "";
   renderOneTapPreview();
   try {
-    const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" run_clean`, 60000);
+    // nice 降低预览扫描的 CPU 优先级，避免一打开页面就抢走交互的 CPU
+    const r = await execCmd(`nice -n 10 ${SHELL} "${CTL_SCRIPT}" run_clean`, 60000);
     const d = parseLoose(r.stdout);
     if (d && typeof d === "object") {
       ONETAP.data = d;
       ONETAP.at = Date.now();
+      ONETAP.fromCache = false;
       ONETAP.error = d.ok === true ? "" : String(d.error || d.status || "failed");
+      onetapPersist();
     } else {
       ONETAP.data = null;
       ONETAP.error = r.errno === 124 ? "timeout" : "failed";
@@ -2407,6 +2446,7 @@ function renderOneTapPreview() {
   if (d.status === "partial") parts.push("部分项目失败，详情见日志");
   if (Number(d.failed || 0) > 0) parts.push(`失败 ${Number(d.failed)} 项`);
   if (d.cache_truncated === true || d.deep_truncated === true) parts.push("部分扫描不完整，结果可能偏少");
+  if (ONETAP.fromCache) parts.push(`上次扫描 ${new Date(ONETAP.at).toLocaleTimeString()}`);
   hint.textContent = parts.join(" · ");
 }
 
@@ -2813,8 +2853,9 @@ function bootApp() {
   } else {
     banner.hidden = true;
     refreshOverview();
-    // 一键预览要跑一次引擎扫描（0.4-1.2s），延后 350ms 再发，避免和首屏渲染、status 抢 CPU
-    setTimeout(loadOneTapPreview, 350);
+    // 首屏先画上次保存的预览结果（0 exec），空闲时再后台刷新，避免刚进来就卡住操作
+    onetapRestore();
+    previewOnOverview();
   }
   const p = prefsGet();
   markSeg("#themeSeg", p.theme || "auto");
