@@ -261,22 +261,37 @@ let _pageNavSeq = 0;
 function switchPage(id) {
   const tabForPage = { overview: "overview", clean: "clean", files: "files",
     mine: "mine", rules: "mine", settings: "mine", logs: "mine" };
-  document.querySelectorAll(".page").forEach((e) => e.classList.remove("active"));
-  document.querySelectorAll(".tab").forEach((e) => e.classList.remove("active"));
+  /* 只改当前激活的节点，不再遍历全部 .page / .tab */
+  const curP = document.querySelector(".page.active");
   const p = document.getElementById(`page-${id}`);
+  if (curP && curP !== p) curP.classList.remove("active");
   const t = document.getElementById("tab-" + (tabForPage[id] || "mine"));
+  const curT = document.querySelector(".tab.active");
+  if (curT && curT !== t) curT.classList.remove("active");
   if (p) p.classList.add("active");
   if (t) t.classList.add("active");
-  // 先让切页绘制完成，再发后台读取，连续快速切页时只保留最后一次请求。
+  /* 先让浏览器把新页画出来，再发后台读取；连续快速切页只保留最后一次。 */
   const seq = ++_pageNavSeq;
-  setTimeout(() => {
+  const go = () => {
     if (seq !== _pageNavSeq) return;
     if (id === "overview") { refreshOverview(); loadOneTapPreview(); }
     if (id === "clean") loadDeepSwitch();
     if (id === "rules") loadRuleFile();
     if (id === "settings") loadSchedule();
     if (id === "logs") loadLogs();
-  }, 40);
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(go));
+  else setTimeout(go, 40);
+}
+
+/* 多页共用的 status 缓存：底栏切页时不再各自发一次 exec。10 秒内的切页 0 次桥调用。 */
+async function loadStatusShared(maxAgeMs) {
+  const age = Date.now() - (STATE.statusAt || 0);
+  if (STATE.statusData && age < (maxAgeMs || 30000)) return STATE.statusData;
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
+  const d = parseLoose(r.stdout);
+  if (d) { STATE.statusData = d; STATE.statusAt = Date.now(); }
+  return d;
 }
 
 function openLogs() { switchPage("logs"); }
@@ -286,7 +301,7 @@ let _ovBusy = false, _ovAt = 0;
 async function refreshOverview(force) {
   if (!Bridge.ready) return;
   const now = Date.now();
-  if (!force && (_ovBusy || now - _ovAt < 3000)) return;
+  if (!force && (_ovBusy || now - _ovAt < 10000)) return;
   _ovBusy = true;
   _ovAt = now;
   try { await _refreshOverviewInner(); } finally { _ovBusy = false; }
@@ -296,6 +311,8 @@ async function _refreshOverviewInner() {
   const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
   const d = parseLoose(r.stdout);
   if (!d) { document.getElementById("topStatus").innerHTML = '<i class="dot off"></i><span>读取失败</span>'; return; }
+  STATE.statusData = d;
+  STATE.statusAt = Date.now();
   document.getElementById("topStatus").innerHTML = '<i class="dot on"></i><span>已连接</span>';
 
   // status 的统计都在 stats 里，之前从顶层读，永远是 undefined → 界面全 0
@@ -392,24 +409,22 @@ async function runScan() {
   if (!Bridge.ready) { toast("未连接 Root 桥接"); return; }
   btn.disabled = true;
   try {
-    hint.textContent = "扫描应用缓存…";
-    await resetCacheList();
-
-    hint.textContent = "扫描系统垃圾…";
-    const sys = await scanCmd("system");
+    hint.textContent = "并行扫描应用缓存、系统垃圾与卸载残留…";
+    // 四个只读扫描互不依赖，并发发出：原来串行 4 次桥调用 + 4 段扫描时间
+    const [, sys, corpse, apps] = await Promise.all([
+      resetCacheList(),
+      scanCmd("system"),
+      scanCmd("corpse"),
+      scanCmd("apps --count"),
+    ]);
     STATE.system = ((sys && sys.items) || []);
     renderSystemList();
-
-    hint.textContent = "检查卸载残留…";
-    const corpse = await scanCmd("corpse");
     STATE.corpse = (corpse && corpse.candidates) || [];
     STATE.corpseTruncated = corpse && corpse.truncated === true;
     STATE.corpseErrors = Number(corpse && corpse.errors || 0);
     // 默认一个都不勾：残留里可能有游戏预下载，删了要重下几十 GB
     STATE.corpsePicked = new Set();
     renderCorpseList();
-
-    const apps = await scanCmd("apps --count");
     STATE.appTotal = (apps && apps.count) || 0;
     const withCache = STATE.cacheMatched || 0;
     hint.textContent = `扫描完成 · 共 ${STATE.appTotal} 个应用，${withCache} 个有缓存${STATE.corpseErrors ? ` · 卸载残留读取异常 ${STATE.corpseErrors} 处` : ""}${STATE.corpseTruncated ? " · 残留扫描不完整" : ""} · ${new Date().toLocaleTimeString()}`;
@@ -1106,34 +1121,49 @@ async function cleanCorpse() {
 
 
 /* ---------- 应用占用排行（只读） ---------- */
+let _appSizeCache = null, _appSizeAt = 0, _appSizeShownAt = 0;
+
+function renderAppSize(d) {
+  const box = document.getElementById("appsizeList");
+  const total = Number(d.total_all || 0);
+  const scanErrors = Number(d.errors || 0);
+  document.getElementById("appsizeState").textContent =
+    (d.truncated === true || scanErrors > 0 ? "部分统计 · " : "") +
+    `${d.apps || 0} 个 · ${fmt(total)}` +
+    (scanErrors > 0 ? ` · 跳过/读取失败 ${scanErrors} 处` : "");
+  box.innerHTML = d.items.map((it) => {
+    const ic = iconOf(it.package);
+    return `
+      <div class="app-row">
+        <div class="app-icon" aria-hidden="true" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
+        <div class="app-meta">
+          <div class="app-name">${esc(appName(it.package))}</div>
+          <div class="app-pkg">私有数据 ${fmt(it.data)} · 外部 ${fmt(it.ext)}${it.obb ? ` · obb ${fmt(it.obb)}` : ""}</div>
+        </div>
+        <div class="app-size big">${fmt(it.total)}</div>
+      </div>`;
+  }).join("");
+}
+
 async function loadAppSize() {
   const btn = document.getElementById("btnAppsize");
   const box = document.getElementById("appsizeList");
   if (!Bridge.ready) { toast("未连接 Root"); return; }
+  // 90 秒内已统计过：先秒出上次结果，再点一次才重新统计（全盘统计约 2-4 秒）
+  if (_appSizeCache && Date.now() - _appSizeAt < 90000 && _appSizeShownAt !== _appSizeAt) {
+    _appSizeShownAt = _appSizeAt;
+    renderAppSize(_appSizeCache);
+    toast("显示 90 秒内的统计结果，再点一次重新统计");
+    return;
+  }
   btn.disabled = true;
   box.innerHTML = '<div class="empty">统计中，大目录需要十几秒…</div>';
   try {
     const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" scan appsize 25`, 90000);
     const d = parseLoose(r.stdout);
     if (!d || !d.items) throw new Error("无数据");
-    const total = Number(d.total_all || 0);
-    const scanErrors = Number(d.errors || 0);
-    document.getElementById("appsizeState").textContent =
-      (d.truncated === true || scanErrors > 0 ? "部分统计 · " : "") +
-      `${d.apps || 0} 个 · ${fmt(total)}` +
-      (scanErrors > 0 ? ` · 跳过/读取失败 ${scanErrors} 处` : "");
-    box.innerHTML = d.items.map((it) => {
-      const ic = iconOf(it.package);
-      return `
-        <div class="app-row">
-          <div class="app-icon" aria-hidden="true" style="--icon-bg:${ic.color}">${esc(ic.ch)}</div>
-          <div class="app-meta">
-            <div class="app-name">${esc(appName(it.package))}</div>
-            <div class="app-pkg">私有数据 ${fmt(it.data)} · 外部 ${fmt(it.ext)}${it.obb ? ` · obb ${fmt(it.obb)}` : ""}</div>
-          </div>
-          <div class="app-size big">${fmt(it.total)}</div>
-        </div>`;
-    }).join("");
+    _appSizeCache = d; _appSizeAt = Date.now(); _appSizeShownAt = _appSizeAt;
+    renderAppSize(d);
   } catch (e) {
     box.innerHTML = `<div class="empty">统计失败：${esc(String(e.message || e).slice(0, 60))}</div>`;
   } finally {
@@ -1587,8 +1617,7 @@ async function loadDeepSwitch() {
   if (!Bridge.ready || _deepSwitchBusy) return;
   _deepSwitchBusy = true;
   try {
-    const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
-    const d = parseLoose(r.stdout);
+    const d = await loadStatusShared(60000);
     if (d && d.config && typeof d.config === "object") STATE.config = d.config;
   } catch (_) { /* 读不到状态时保持上次的显示 */ }
   finally {
@@ -1668,7 +1697,7 @@ async function waitCleanerResult(out, timeoutMs = 120000) {
       await execCmd(`rm -f '${out}'`, 5000);
       return result;
     }
-    await sleep(1000);
+    await sleep(300);
   }
   return null;
 }
@@ -1762,16 +1791,15 @@ async function toggleMaster(on) { await setConfig("master_switch", on); }
 async function toggleSwitch(key, on) { await setConfig(key, on); }
 
 async function setConfig(key, val) {
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${key} ${val ? "true" : "false"}`, 12000);
+  // set_config_apply：保存配置并应用服务合并成一次 exec，少一次桥调用和一次 init_env
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config_apply ${key} ${val ? "true" : "false"}`, 20000);
   const saved = parseLoose(r.stdout);
   if (r.errno !== 0 || !saved || saved.status !== "ok") {
     toast("保存失败，正在恢复实际状态");
     await refreshOverview(true);
     return;
   }
-  const applied = await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
-  if (applied.errno !== 0) toast("设置已保存，但服务应用失败");
-  else toast("已保存并应用");
+  toast("已保存并应用");
   await refreshOverview(true);
 }
 
@@ -1784,14 +1812,13 @@ async function applyServices() {
 async function setSelectConfig(key, val) {
   const safeKey = String(key || "").replace(/[^a-z_]/g, "");
   const safeVal = String(val || "").replace(/[^0-9A-Za-z]/g, "");
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config ${safeKey} ${safeVal}`, 12000);
+  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" set_config_apply ${safeKey} ${safeVal}`, 20000);
   const saved = parseLoose(r.stdout);
   if (r.errno !== 0 || !saved || saved.status !== "ok") {
     toast("策略保存失败");
     await refreshOverview(true);
     return;
   }
-  await execCmd(`${SHELL} "${CTL_SCRIPT}" apply`, 20000);
   toast("策略已保存并生效");
   await refreshOverview(true);
 }
@@ -1884,8 +1911,7 @@ function setSchedModeUI(mode) {
 
 async function loadSchedule() {
   if (!Bridge.ready) return;
-  const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" status`, 10000);
-  const d = parseLoose(r.stdout);
+  const d = await loadStatusShared(30000);
   if (!d) return;
   const s = d.schedule || {};
   setSchedModeUI(s.mode === "interval" ? "interval" : "daily");
@@ -1958,6 +1984,7 @@ async function saveSchedule() {
     const d = parseLoose(r.stdout);
     if (r.errno === 0 && d && (d.status === "ok" || d.ok === true)) toast("定时已原子保存并热重载");
     else toast(`保存失败：${String((d && (d.message || d.error)) || r.stderr || "未知原因").slice(0, 60)}`);
+    STATE.statusAt = 0;
     await loadSchedule();
     await refreshOverview(true);
   } finally {
@@ -1972,6 +1999,7 @@ async function applySchedule() {
   const d = parseLoose(r.stdout);
   if (r.errno === 0 && d && d.status === "ok") toast("定时已应用");
   else toast(`定时应用失败：${String((d && d.message) || r.stderr || "未知原因").slice(0, 60)}`);
+  STATE.statusAt = 0;
   loadSchedule();
 }
 
@@ -2258,13 +2286,20 @@ async function loadListPreview() {
 
 /* ---------- 日志 ---------- */
 let _logLoadSeq = 0;
+let _logCache = null;
 async function loadLogs() {
   if (!Bridge.ready) { document.getElementById("logView").textContent = "未连接 Root"; return; }
   const seq = ++_logLoadSeq;
   const cat = STATE.logCategory || "clean";
+  if (_logCache && _logCache.cat === cat && Date.now() - _logCache.at < 5000) {
+    document.getElementById("logView").textContent = _logCache.text;
+    return;
+  }
   const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" logs ${cat}`, 15000);
   if (seq !== _logLoadSeq) return;
-  document.getElementById("logView").textContent = String(r.stdout || "").trim() || "暂无日志";
+  const text = String(r.stdout || "").trim() || "暂无日志";
+  _logCache = { cat, text, at: Date.now() };
+  document.getElementById("logView").textContent = text;
 }
 
 function switchLog(cat, btn) {
@@ -2278,6 +2313,7 @@ async function clearLogs() {
   if (!confirm("清空日志？不可恢复。")) return;
   const r = await execCmd(`${SHELL} "${CTL_SCRIPT}" clear_logs`, 15000);
   toast(r.errno === 0 ? "已清空" : "失败");
+  _logCache = null;
   loadLogs();
 }
 
@@ -2471,7 +2507,7 @@ async function fetchCleanStatusDone() {
   for (let i = 0; i < 4; i++) {
    d = await fetchCleanStatus();
     if (!d || d.status === "done") return d;
-   await sleep(400);
+   await sleep(200);
   }
   return d;
 }
@@ -2488,7 +2524,7 @@ async function waitOneTapResult(out, timeoutMs = 120000) {
       await execCmd(`rm -f '${out}'`, 5000);
       return result;
     }
-    await sleep(1000);
+    await sleep(300);
   }
   return null;
 }
@@ -2580,10 +2616,13 @@ async function quickWhitelistCache(idx) {
   }
 }
 
+let _trendAt = 0;
 async function loadTrendChart() {
   const box = document.getElementById("trendChart");
   if (!box || !Bridge.ready) return;
+  if (Date.now() - _trendAt < 60000) return;
   const r = await execCmd(`${SHELL} ${shQuote(CTL_SCRIPT)} trend`, 10000);
+  _trendAt = Date.now();
   const d = parseLoose(r.stdout);
   const items = (d && Array.isArray(d.items)) ? d.items.slice(-14) : [];
   if (items.length < 2) {

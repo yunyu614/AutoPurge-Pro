@@ -7,6 +7,10 @@
 
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
+# 用 BusyBox ash 执行本脚本：同机实测 mksh 每次 fork+exec 约 12ms，ash 约 3ms。
+if [ -n "${KSH_VERSION:-}" ] && command -v busybox >/dev/null 2>&1; then
+    exec busybox sh "$0" "$@"
+fi
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
 MODDIR="${AUTOPURGE_MODDIR:-$(dirname -- "$SCRIPT_DIR")}"

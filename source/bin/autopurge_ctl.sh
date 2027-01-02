@@ -9,6 +9,11 @@
 
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
+# 用 BusyBox ash 执行本脚本：同机实测 status 0.30s（ash）对 1.37s（mksh），
+# mksh 每次 fork+exec 约 12ms，ash 约 3ms。busybox 不可用时保持系统 sh。
+if [ -n "${KSH_VERSION:-}" ] && command -v busybox >/dev/null 2>&1; then
+    exec busybox sh "$0" "$@"
+fi
 if [ -x /system/bin/sh ]; then SH_BIN=/system/bin/sh; else SH_BIN=/bin/sh; fi
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
@@ -81,6 +86,9 @@ STAGE_ERROR=""
 
 # ---------------------------------------------------------------- 基础工具
 
+AP_TAB=$(printf '\t')
+AP_CR=$(printf '\r')
+
 json_escape() {
     printf '%s' "$1" | tr '\r\n\t' '   ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
@@ -101,10 +109,34 @@ stats_field_is_negative() {
 
 get_conf_val() {
     # $1=key $2=file $3=default
-    local val
-    val=$(grep -E "^[[:space:]]*$1[[:space:]]*=" "$2" 2>/dev/null | tail -n1 | cut -d'=' -f2- | tr -d ' \r\t')
-    [ -z "$val" ] && val="$3"
-    printf '%s' "$val"
+    # 纯 shell 读取。原实现每条配置 fork grep/tail/cut/tr 四个进程，Android 上
+    # 单次约 28ms，status 要读 40 条，累计 1 秒以上。
+    local key="$1" file="$2" def="${3:-}" line rest val="" found=0
+    [ -r "$file" ] || { printf '%s' "$def"; return 0; }
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in *=*) ;; *) continue ;; esac
+        rest="${line%%=*}"
+        while :; do
+            case "$rest" in
+                ' '*) rest="${rest#?}" ;;
+                "$AP_TAB"*) rest="${rest#?}" ;;
+                *' ') rest="${rest%?}" ;;
+                *"$AP_TAB") rest="${rest%?}" ;;
+                *) break ;;
+            esac
+        done
+        [ "$rest" = "$key" ] || continue
+        val="${line#*=}"
+        while :; do
+            case "$val" in
+                ' '*|"$AP_TAB"*) val="${val#?}" ;;
+                *' '|*"$AP_TAB"|*"$AP_CR") val="${val%?}" ;;
+                *) break ;;
+            esac
+        done
+        found=1
+    done < "$file"
+    if [ "$found" = 1 ] && [ -n "$val" ]; then printf '%s' "$val"; else printf '%s' "$def"; fi
 }
 
 path_is_child_of() {
@@ -3065,6 +3097,10 @@ case "$1" in
         ;;
     set_config)
         set_config_cmd "$@"
+        ;;
+    set_config_apply)
+        # set_config + apply 合并为一次进程，省掉 WebUI 的一次桥调用与一次 init_env
+        set_config_cmd "$@" && apply_services
         ;;
     preview_cleanup)
         preview_cleanup

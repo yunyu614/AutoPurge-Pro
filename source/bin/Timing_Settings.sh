@@ -1,4 +1,10 @@
 #!/system/bin/sh
+PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+export PATH
+# 用 BusyBox ash 执行本脚本：同机实测 mksh 每次 fork+exec 约 12ms，ash 约 3ms。
+if [ -n "${KSH_VERSION:-}" ] && command -v busybox >/dev/null 2>&1; then
+    exec busybox sh "$0" "$@"
+fi
 # AutoPurge Pro - 定时调度（每天固定时间 / 每 N 分钟·小时·天）
 # 每天模式使用 BusyBox crond；间隔模式使用 interval_daemon.sh，
 # 以避免 crond 步进在跨小时/跨天时被截断。
@@ -136,13 +142,18 @@ pid_is_ours() {
 }
 
 stop_crond() {
-  local pid="" proc="" candidate="" cmdline="" firstarg="" n=0
+  local pid="" candidate="" cmdline="" firstarg="" n=0 candidates=""
   [ -f "$PID_FILE" ] && pid="$(cat "$PID_FILE" 2>/dev/null | tr -d ' \r\n')"
   if pid_is_ours "$pid"; then
     kill "$pid" 2>/dev/null
     n=0
-    while [ "$n" -lt 5 ] && kill -0 "$pid" 2>/dev/null; do
-      sleep 1
+    # 0.1 秒轮询 + 僵尸判定：crond 退出后若仍是本进程的子进程，kill -0 对僵尸
+    # 一直返回 0，原来的 sleep 1 会白等满 5 秒。
+    while [ "$n" -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
+      case "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" in
+        Z|X) break ;;
+      esac
+      sleep 0.1
       n=$((n + 1))
     done
     if pid_is_ours "$pid"; then
@@ -151,21 +162,28 @@ stop_crond() {
   fi
   rm -f "$PID_FILE" "$START_FILE" "$START_FILE.tmp"
 
-  # Upgrade compatibility: v2.4.1 and earlier started daemonized crond
-  # without a PID file. Stop only processes whose command line names this
-  # module's dedicated cron directory; never stop the system-wide crond.
-  for proc in /proc/[0-9]*; do
-    [ -r "$proc/cmdline" ] || continue
-    candidate="${proc##*/}"
+  # 升级兼容（v2.4.1 及更早版本没有 PID 文件）：
+  # 先用 pgrep 拿候选（一次 fork，约 30ms）；没有 pgrep 才退回遍历 /proc。
+  # 原实现对 /proc/[0-9]* 每个进程 fork 两次 tr，本机 800 进程约 2-4 秒。
+  if command -v pgrep >/dev/null 2>&1; then
+    candidates="$(pgrep -f "crond.*$CRON_DIR" 2>/dev/null)"
+  else
+    for pid in /proc/[0-9]*; do
+      [ -r "$pid/cmdline" ] || continue
+      candidate="${pid##*/}"
+      case "$candidate" in ''|*[!0-9]*) continue ;; esac
+      candidates="$candidates $candidate"
+    done
+  fi
+  for candidate in $candidates; do
     case "$candidate" in ''|*[!0-9]*) continue ;; esac
-    firstarg="$(tr '\000' '\n' < "$proc/cmdline" 2>/dev/null | head -n 1)"
-    # Only inspect actual BusyBox/crond executables; never match a shell whose
-    # -c command text happens to contain the module cron path.
+    [ -r "/proc/$candidate/cmdline" ] || continue
+    [ "$candidate" = "$$" ] && continue
+    firstarg="$(tr '\000' '\n' < "/proc/$candidate/cmdline" 2>/dev/null | head -n 1)"
     case "$firstarg" in */busybox|busybox|crond) ;; *) continue ;; esac
-    cmdline="$(tr '\000' ' ' < "$proc/cmdline" 2>/dev/null)"
+    cmdline="$(tr '\000' ' ' < "/proc/$candidate/cmdline" 2>/dev/null)"
     case "$cmdline" in
       *crond*"$CRON_DIR"*)
-        [ "$candidate" = "$$" ] && continue
         kill "$candidate" 2>/dev/null
         ;;
     esac
