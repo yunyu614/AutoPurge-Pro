@@ -2813,7 +2813,8 @@ function bootApp() {
   } else {
     banner.hidden = true;
     refreshOverview();
-    loadOneTapPreview();
+    // 一键预览要跑一次引擎扫描（0.4-1.2s），延后 350ms 再发，避免和首屏渲染、status 抢 CPU
+    setTimeout(loadOneTapPreview, 350);
   }
   const p = prefsGet();
   markSeg("#themeSeg", p.theme || "auto");
