@@ -2012,6 +2012,27 @@ function setPalette(key) {
   document.querySelectorAll(".pal").forEach((e) => e.classList.toggle("active", e.dataset.pal === key));
 }
 
+/* ---------- 底栏宽度 ---------- */
+const TABBAR_WIDTH = { min: 240, max: 560, def: 360 };
+function clampTabbarWidth(v) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return TABBAR_WIDTH.def;
+  return Math.max(TABBAR_WIDTH.min, Math.min(TABBAR_WIDTH.max, n));
+}
+function applyTabbarWidth(v) {
+  const w = clampTabbarWidth(v);
+  document.documentElement.style.setProperty("--tabbar-w", w + "px");
+  const range = document.getElementById("tabbarWidth");
+  if (range && Number(range.value) !== w) range.value = String(w);
+  const out = document.getElementById("tabbarWidthVal");
+  if (out) out.textContent = w + "px";
+  return w;
+}
+function setTabbarWidth(v) {
+  const w = applyTabbarWidth(v);
+  const p = prefsGet(); p.tabbarWidth = w; prefsSet(p);
+}
+
 /* ---------- 规则 ---------- */
 /* 名单文件按原始行保存：raw 是文件里的每一行（注释、空行原样保留），
  * lines 是去掉首尾空白的规则，界面上第 k 条规则对应 raw 里的第 ruleAt[k] 行。 */
@@ -2779,6 +2800,7 @@ function bootApp() {
   const p = prefsGet();
   markSeg("#themeSeg", p.theme || "auto");
   document.getElementById("themeState").textContent = (p.theme === "dark" ? "深色" : p.theme === "light" ? "浅色" : "跟随系统");
+  applyTabbarWidth(p.tabbarWidth !== undefined ? p.tabbarWidth : TABBAR_WIDTH.def);
   // 首屏只播放一次入页动画；之后切页由 CSS 直接显示，避免累积延迟。
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("ui-ready")));

@@ -990,6 +990,8 @@ body.ui-ready .page.active { animation: none; }
 .input:focus { outline: none; border-color: var(--accent); background: var(--card); }
 .input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .tiny-input { width: 64px; flex: 0 0 auto; text-align: center; font-variant-numeric: tabular-nums; }
+/* 底栏宽度滑块：只改 --tabbar-w；颜色跟随主题强调色 */
+.tabbar-range { width: 140px; flex: 0 0 auto; accent-color: var(--accent); touch-action: pan-x; }
 .sep { color: var(--text-3); font-size: 18px; }
 .weekday-row { flex-wrap: wrap; align-items: flex-start; }
 .weekday-picks { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
@@ -1174,7 +1176,8 @@ body.ui-ready .page.active { animation: none; }
   right: 16px;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   z-index: 50;
-  max-width: 728px;
+  /* 底栏不再撑满整屏：留边居中；宽度由「设置 → 外观 → 底栏宽度」写入 --tabbar-w */
+  max-width: var(--tabbar-w, 360px);
   margin: 0 auto;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1184,22 +1187,79 @@ body.ui-ready .page.active { animation: none; }
   border-radius: 999px;
   background: var(--chrome);
   box-shadow: var(--glass-shadow);
+  /* 按住时拖动指示条：根节点上禁止浏览器接管手势，避免滑动变成滚动 */
+  touch-action: none;
 }
 /* 指示条在四个标签之间滑动，位置由 ui-effects.js 写入 --tab-i */
 .tab-bar::before {
   content: "";
   position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: 7px;
-  width: calc((100% - 26px) / 4);
+  top: 8px;
+  bottom: 8px;
+  left: 11px;
+  /* 比标签窄 8px（左右各缩 4px），步进 = 自身宽度 + 8 + 4 = 100% + 12px */
+  width: calc((100% - 26px) / 4 - 8px);
   border-radius: 999px;
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.2);
-  transform: translateX(calc(var(--tab-i, 0) * (100% + 4px)));
+  transform:
+    translateX(calc(var(--tab-i, 0) * (100% + 12px)))
+    translateX(var(--tab-shift, 0px))
+    scale(var(--tab-scale, 1));
+  transform-origin: 50% 50%;
   transition: transform 0.18s ease-out;
   pointer-events: none;
+  will-change: transform;
 }
+/* 按住：放大（过渡过去）；拖动中：取消过渡，直接跟手 */
+.tab-bar.pressing::before { transition: transform 0.12s ease-out; }
+.tab-bar.dragging::before { transition: none; }
+
+/* ---------- 水滴效果：按下/拖动时，指示条变成一滴透明的水 ----------
+ * ::before 本体隐去（背景透明），折射交给 ::after 水滴层：
+ *  - backdrop-filter 引用 SVG 滤镜 #tabDropLens（feDisplacementMap + 透镜位移图），
+ *    把下面的标签图标、文字、底栏底色像隔着水一样弯折放大
+ *  - 不画高光、不画内缘环、不填渐变色，保持整体透明，只靠折射体现水滴
+ *  - 折射只在 pressing/dragging 生效，松手回到普通胶囊，平时零开销
+ */
+.tab-bar.pressing::before,
+.tab-bar.dragging::before {
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.tab-bar::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 11px;
+  width: calc((100% - 26px) / 4 - 8px);
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  transform:
+    translateX(calc(var(--tab-i, 0) * (100% + 12px)))
+    translateX(var(--tab-shift, 0px))
+    scale(var(--tab-scale, 1));
+  transform-origin: 50% 50%;
+  transition: transform 0.18s ease-out, opacity 0.16s ease-out;
+  will-change: transform, opacity;
+}
+.tab-bar.pressing::after,
+.tab-bar.dragging::after {
+  opacity: 1;
+  /* 只有折射本身：不画高光、不画边环、不画内部渐变，透明水体 */
+  -webkit-backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.12) brightness(1.02);
+  backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.12) brightness(1.02);
+  background: none;
+  /* 只留贴近背景的一层极淡投影，让水滴有落在底栏上的体积感 */
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.tab-bar.pressing::after { transition: transform 0.12s ease-out, opacity 0.12s ease-out; }
+.tab-bar.dragging::after { transition: none; }
+
 .tab {
   position: relative;
   overflow: hidden;
