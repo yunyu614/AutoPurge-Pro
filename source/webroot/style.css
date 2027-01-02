@@ -990,6 +990,8 @@ body.ui-ready .page.active { animation: none; }
 .input:focus { outline: none; border-color: var(--accent); background: var(--card); }
 .input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .tiny-input { width: 64px; flex: 0 0 auto; text-align: center; font-variant-numeric: tabular-nums; }
+/* 底栏宽度滑块：只改 --tabbar-w；颜色跟随主题强调色 */
+.tabbar-range { width: 140px; flex: 0 0 auto; accent-color: var(--accent); touch-action: pan-x; }
 .sep { color: var(--text-3); font-size: 18px; }
 .weekday-row { flex-wrap: wrap; align-items: flex-start; }
 .weekday-picks { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
@@ -1174,8 +1176,8 @@ body.ui-ready .page.active { animation: none; }
   right: 16px;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   z-index: 50;
-  /* 底栏不再撑满整屏：留边居中，宽度按四个标签的实际需要 */
-  max-width: 360px;
+  /* 底栏不再撑满整屏：留边居中；宽度由「设置 → 外观 → 底栏宽度」写入 --tabbar-w */
+  max-width: var(--tabbar-w, 360px);
   margin: 0 auto;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

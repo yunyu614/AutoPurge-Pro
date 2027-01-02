@@ -493,6 +493,11 @@
           <div class="row-text"><h4>主题色</h4><p>影响按钮、选中态与强调元素</p></div>
           <div class="palette-row" id="paletteRow"></div>
         </div>
+        <div class="row-item">
+          <div class="row-text"><h4>底栏宽度</h4><p>拖动调整底栏与指示条的宽度，松手后记住</p></div>
+          <input class="tabbar-range" id="tabbarWidth" type="range" min="240" max="560" step="10" value="360" aria-label="底栏宽度" oninput="setTabbarWidth(this.value)" />
+          <span class="sep" id="tabbarWidthVal">360px</span>
+        </div>
       </div>
     </details>
 
