@@ -1174,7 +1174,8 @@ body.ui-ready .page.active { animation: none; }
   right: 16px;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   z-index: 50;
-  max-width: 728px;
+  /* 底栏不再撑满整屏：留边居中，宽度按四个标签的实际需要 */
+  max-width: 360px;
   margin: 0 auto;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1191,15 +1192,16 @@ body.ui-ready .page.active { animation: none; }
 .tab-bar::before {
   content: "";
   position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: 7px;
-  width: calc((100% - 26px) / 4);
+  top: 8px;
+  bottom: 8px;
+  left: 11px;
+  /* 比标签窄 8px（左右各缩 4px），步进 = 自身宽度 + 8 + 4 = 100% + 12px */
+  width: calc((100% - 26px) / 4 - 8px);
   border-radius: 999px;
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.2);
   transform:
-    translateX(calc(var(--tab-i, 0) * (100% + 4px)))
+    translateX(calc(var(--tab-i, 0) * (100% + 12px)))
     translateX(var(--tab-shift, 0px))
     scale(var(--tab-scale, 1));
   transform-origin: 50% 50%;
