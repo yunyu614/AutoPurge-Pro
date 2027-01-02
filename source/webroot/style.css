@@ -1215,29 +1215,20 @@ body.ui-ready .page.active { animation: none; }
 .tab-bar.pressing::before { transition: transform 0.12s ease-out; }
 .tab-bar.dragging::before { transition: none; }
 
-/* ---------- 水滴效果：按下/拖动时，指示条变成有折射感的水滴 ----------
- * 三层结构：
- *  - ::before 本体：半透明水体 + 左上高光斑 + 右下焦散色 + 内缘镜面环 + 外发光
- *  - ::after   折射层：盖在标签之上，用 backdrop-filter 把下面的图标/文字轻微模糊放大，
- *              再叠一层从左上斜切的高光带，像光线穿过水滴
+/* ---------- 水滴效果：按下/拖动时，指示条变成一滴透明的水 ----------
+ * ::before 本体隐去（背景透明），折射交给 ::after 水滴层：
+ *  - backdrop-filter 引用 SVG 滤镜 #tabDropLens（feDisplacementMap + 透镜位移图），
+ *    把下面的标签图标、文字、底栏底色像隔着水一样弯折放大
+ *  - 叠极薄的高光/焦散渐变和镜面内缘环，保持整体透明，不做不透明填充
+ *  - 折射只在 pressing/dragging 生效，松手回到普通胶囊，平时零开销
  */
 .tab-bar.pressing::before,
 .tab-bar.dragging::before {
-  background:
-    radial-gradient(120% 110% at 26% 16%, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.22) 32%, rgba(255, 255, 255, 0) 62%),
-    radial-gradient(96% 92% at 78% 92%, rgba(var(--accent-rgb), 0.34) 0%, rgba(var(--accent-rgb), 0) 68%),
-    linear-gradient(158deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 44%, rgba(var(--accent-rgb), 0.22) 100%),
-    var(--accent-soft);
-  -webkit-backdrop-filter: blur(1.5px) saturate(135%);
-  backdrop-filter: blur(1.5px) saturate(135%);
-  box-shadow:
-    inset 0 1px 1.5px rgba(255, 255, 255, 0.95),
-    inset 0 -2px 5px rgba(var(--accent-rgb), 0.22),
-    inset 0 0 0 1px rgba(var(--accent-rgb), 0.26),
-    0 6px 16px rgba(var(--accent-rgb), 0.34),
-    0 2px 5px rgba(0, 0, 0, 0.10);
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
-/* 折射高光层：和本体同位置同变换，平时透明 */
 .tab-bar::after {
   content: "";
   position: absolute;
@@ -1255,24 +1246,25 @@ body.ui-ready .page.active { animation: none; }
   transform-origin: 50% 50%;
   transition: transform 0.18s ease-out, opacity 0.16s ease-out;
   will-change: transform, opacity;
-  background:
-    radial-gradient(42% 38% at 28% 20%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.28) 45%, rgba(255, 255, 255, 0) 74%),
-    linear-gradient(115deg, rgba(255, 255, 255, 0) 34%, rgba(255, 255, 255, 0.30) 46%, rgba(255, 255, 255, 0) 58%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 40%, rgba(255, 255, 255, 0.14) 100%);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.9),
-    inset 0 -3px 8px rgba(var(--accent-rgb), 0.20);
-  background-size: 100% 100%, 220% 100%, 100% 100%;
-  background-position: 0 0, -60% 0, 0 0;
 }
-.tab-bar.pressing::after, .tab-bar.dragging::after {
+.tab-bar.pressing::after,
+.tab-bar.dragging::after {
   opacity: 1;
-  /* 只在按下/拖动时启用折射，松手后不再占用 backdrop 读取 */
-  -webkit-backdrop-filter: blur(2px) saturate(150%) brightness(1.04);
-  backdrop-filter: blur(2px) saturate(150%) brightness(1.04);
+  -webkit-backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.15) brightness(1.04);
+  backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.15) brightness(1.04);
+  background:
+    radial-gradient(24% 28% at 30% 20%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.38) 44%, rgba(255, 255, 255, 0) 72%),
+    radial-gradient(38% 24% at 62% 96%, rgba(var(--accent-rgb), 0.30) 0%, rgba(var(--accent-rgb), 0) 72%),
+    radial-gradient(100% 100% at 50% 50%, rgba(255, 255, 255, 0) 64%, rgba(255, 255, 255, 0.26) 94%);
+  box-shadow:
+    inset 0 1px 1.2px rgba(255, 255, 255, 0.95),
+    inset 0 -2px 6px rgba(255, 255, 255, 0.42),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.40),
+    0 4px 12px rgba(0, 0, 0, 0.16);
 }
 .tab-bar.pressing::after { transition: transform 0.12s ease-out, opacity 0.12s ease-out; }
 .tab-bar.dragging::after { transition: none; }
+
 .tab {
   position: relative;
   overflow: hidden;
