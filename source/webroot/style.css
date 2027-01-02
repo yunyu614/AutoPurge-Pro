@@ -1214,6 +1214,65 @@ body.ui-ready .page.active { animation: none; }
 /* 按住：放大（过渡过去）；拖动中：取消过渡，直接跟手 */
 .tab-bar.pressing::before { transition: transform 0.12s ease-out; }
 .tab-bar.dragging::before { transition: none; }
+
+/* ---------- 水滴效果：按下/拖动时，指示条变成有折射感的水滴 ----------
+ * 三层结构：
+ *  - ::before 本体：半透明水体 + 左上高光斑 + 右下焦散色 + 内缘镜面环 + 外发光
+ *  - ::after   折射层：盖在标签之上，用 backdrop-filter 把下面的图标/文字轻微模糊放大，
+ *              再叠一层从左上斜切的高光带，像光线穿过水滴
+ */
+.tab-bar.pressing::before,
+.tab-bar.dragging::before {
+  background:
+    radial-gradient(120% 110% at 26% 16%, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.22) 32%, rgba(255, 255, 255, 0) 62%),
+    radial-gradient(96% 92% at 78% 92%, rgba(var(--accent-rgb), 0.34) 0%, rgba(var(--accent-rgb), 0) 68%),
+    linear-gradient(158deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 44%, rgba(var(--accent-rgb), 0.22) 100%),
+    var(--accent-soft);
+  -webkit-backdrop-filter: blur(1.5px) saturate(135%);
+  backdrop-filter: blur(1.5px) saturate(135%);
+  box-shadow:
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.95),
+    inset 0 -2px 5px rgba(var(--accent-rgb), 0.22),
+    inset 0 0 0 1px rgba(var(--accent-rgb), 0.26),
+    0 6px 16px rgba(var(--accent-rgb), 0.34),
+    0 2px 5px rgba(0, 0, 0, 0.10);
+}
+/* 折射高光层：和本体同位置同变换，平时透明 */
+.tab-bar::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 11px;
+  width: calc((100% - 26px) / 4 - 8px);
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  transform:
+    translateX(calc(var(--tab-i, 0) * (100% + 12px)))
+    translateX(var(--tab-shift, 0px))
+    scale(var(--tab-scale, 1));
+  transform-origin: 50% 50%;
+  transition: transform 0.18s ease-out, opacity 0.16s ease-out;
+  will-change: transform, opacity;
+  background:
+    radial-gradient(42% 38% at 28% 20%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.28) 45%, rgba(255, 255, 255, 0) 74%),
+    linear-gradient(115deg, rgba(255, 255, 255, 0) 34%, rgba(255, 255, 255, 0.30) 46%, rgba(255, 255, 255, 0) 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 40%, rgba(255, 255, 255, 0.14) 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.9),
+    inset 0 -3px 8px rgba(var(--accent-rgb), 0.20);
+  background-size: 100% 100%, 220% 100%, 100% 100%;
+  background-position: 0 0, -60% 0, 0 0;
+}
+.tab-bar.pressing::after, .tab-bar.dragging::after {
+  opacity: 1;
+  /* 只在按下/拖动时启用折射，松手后不再占用 backdrop 读取 */
+  -webkit-backdrop-filter: blur(2px) saturate(150%) brightness(1.04);
+  backdrop-filter: blur(2px) saturate(150%) brightness(1.04);
+}
+.tab-bar.pressing::after { transition: transform 0.12s ease-out, opacity 0.12s ease-out; }
+.tab-bar.dragging::after { transition: none; }
 .tab {
   position: relative;
   overflow: hidden;
