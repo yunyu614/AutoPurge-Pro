@@ -2352,11 +2352,17 @@ function onetapPersist() {
   } catch (_) {}
 }
 
-/* 空闲时再刷新预览：浏览器空闲回调，1.2-2.5 秒内一定执行；不支持时退回定时器 */
-function scheduleIdlePreview(timeoutMs) {
-  const run = () => { if (!ONETAP.running) loadOneTapPreview(true); };
-  if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: timeoutMs || 2000 });
-  else setTimeout(run, timeoutMs || 1200);
+/* 先让出 delayMs（这段时间页面只做 status 与渲染，可自由操作），随后在空闲时后台刷新预览。
+ * 定时器只保留一个，快速来回切页不会叠加多次扫描。 */
+let _idlePreviewTimer = 0;
+function scheduleIdlePreview(delayMs) {
+  clearTimeout(_idlePreviewTimer);
+  const wait = Math.max(500, Number(delayMs) || 1500);
+  _idlePreviewTimer = setTimeout(() => {
+    const run = () => { if (!ONETAP.running) loadOneTapPreview(true); };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1000 });
+    else run();
+  }, wait);
 }
 
 /* 进入首页：有缓存先画出来（0 exec），过期才安排空闲刷新 */
