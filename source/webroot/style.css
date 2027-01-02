@@ -1184,6 +1184,8 @@ body.ui-ready .page.active { animation: none; }
   border-radius: 999px;
   background: var(--chrome);
   box-shadow: var(--glass-shadow);
+  /* 按住时拖动指示条：根节点上禁止浏览器接管手势，避免滑动变成滚动 */
+  touch-action: none;
 }
 /* 指示条在四个标签之间滑动，位置由 ui-effects.js 写入 --tab-i */
 .tab-bar::before {
@@ -1196,10 +1198,18 @@ body.ui-ready .page.active { animation: none; }
   border-radius: 999px;
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.2);
-  transform: translateX(calc(var(--tab-i, 0) * (100% + 4px)));
+  transform:
+    translateX(calc(var(--tab-i, 0) * (100% + 4px)))
+    translateX(var(--tab-shift, 0px))
+    scale(var(--tab-scale, 1));
+  transform-origin: 50% 50%;
   transition: transform 0.18s ease-out;
   pointer-events: none;
+  will-change: transform;
 }
+/* 按住：放大（过渡过去）；拖动中：取消过渡，直接跟手 */
+.tab-bar.pressing::before { transition: transform 0.12s ease-out; }
+.tab-bar.dragging::before { transition: none; }
 .tab {
   position: relative;
   overflow: hidden;
