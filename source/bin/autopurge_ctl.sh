@@ -9,6 +9,11 @@
 
 PATH="/system/bin:/system/xbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
 export PATH
+# 用 BusyBox ash 执行本脚本：同机实测 status 0.30s（ash）对 1.37s（mksh），
+# mksh 每次 fork+exec 约 12ms，ash 约 3ms。busybox 不可用时保持系统 sh。
+if [ -n "${KSH_VERSION:-}" ] && command -v busybox >/dev/null 2>&1; then
+    exec busybox sh "$0" "$@"
+fi
 if [ -x /system/bin/sh ]; then SH_BIN=/system/bin/sh; else SH_BIN=/bin/sh; fi
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
@@ -81,6 +86,123 @@ STAGE_ERROR=""
 
 # ---------------------------------------------------------------- 基础工具
 
+AP_TAB=$(printf '\t')
+AP_CR=$(printf '\r')
+
+AP_NL='
+'
+AP_MC_LOADED=0
+AP_TC_LOADED=0
+AP_ST_LOADED=0
+
+# ---- 配置快照：一个进程只把配置文件读一遍，之后按键取内存变量 ----
+ap_conf_load() {
+    local line key val pre="$2"
+    [ -r "$1" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in *=*) ;; *) continue ;; esac
+        key="${line%%=*}"
+        while :; do
+            case "$key" in
+                ' '*) key="${key#?}" ;;
+                "$AP_TAB"*) key="${key#?}" ;;
+                *' ') key="${key%?}" ;;
+                *"$AP_TAB") key="${key%?}" ;;
+                *) break ;;
+            esac
+        done
+        case "$key" in ''|*[!A-Za-z0-9_]*) continue ;; esac
+        val="${line#*=}"
+        while :; do
+            case "$val" in
+                ' '*|"$AP_TAB"*) val="${val#?}" ;;
+                *' '|*"$AP_TAB"|*"$AP_CR") val="${val%?}" ;;
+                *) break ;;
+            esac
+        done
+        eval "${pre}_${key}=\"\$val\""
+        eval "${pre}_HAS_${key}=1"
+    done < "$1"
+}
+
+ap_conf_snapshot() {
+    if [ "$AP_MC_LOADED" != 1 ] && [ -r "$MAIN_CONF" ]; then
+        ap_conf_load "$MAIN_CONF" MC
+        AP_MC_LOADED=1
+    fi
+    if [ "$AP_TC_LOADED" != 1 ] && [ -r "$TIMING_CONF" ]; then
+        ap_conf_load "$TIMING_CONF" TC
+        AP_TC_LOADED=1
+    fi
+}
+
+ap_stats_load() {
+    [ "$AP_ST_LOADED" = 1 ] && return 0
+    AP_ST_LOADED=1
+    local line k v
+    [ -r "$STATS_JSON" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in *:*) ;; *) continue ;; esac
+        k="${line%%:*}"
+        v="${line#*:}"
+        while :; do
+            case "$k" in
+                ' '*) k="${k#?}" ;;
+                *' ') k="${k%?}" ;;
+                *) break ;;
+            esac
+        done
+        k="${k#\"}"
+        k="${k%\"}"
+        case "$k" in ''|*[!A-Za-z0-9_]*) continue ;; esac
+        while :; do
+            case "$v" in
+                ' '*) v="${v#?}" ;;
+                *' ') v="${v%?}" ;;
+                *) break ;;
+            esac
+        done
+        v="${v%,}"
+        case "$v" in
+            '"'*'"') v="${v#\"}"; v="${v%\"}" ;;
+        esac
+        eval "ST_${k}=\"\$v\""
+    done < "$STATS_JSON"
+}
+
+ap_stat_num() {
+    eval "_SN=\${ST_$1-}"
+    case "$_SN" in ''|*[!0-9]*) _SN="$2" ;; esac
+}
+
+ap_stat_has_num() {
+    local v
+    eval "v=\${ST_$1-}"
+    case "$v" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+}
+
+ap_stat_neg() {
+    local v
+    eval "v=\${ST_$1-}"
+    case "$v" in -*) return 0 ;; *) return 1 ;; esac
+}
+
+ap_stat_str() {
+    eval "_SS=\${ST_$1-}"
+    [ -n "$_SS" ] || _SS="$2"
+}
+
+ap_count_rules() {
+    _CNT=0
+    local line s
+    [ -r "$1" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        s="${line#"${line%%[![:space:]]*}"}"
+        case "$s" in ''|\#*) continue ;; esac
+        _CNT=$((_CNT + 1))
+    done < "$1"
+}
+
 json_escape() {
     printf '%s' "$1" | tr '\r\n\t' '   ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
@@ -101,10 +223,44 @@ stats_field_is_negative() {
 
 get_conf_val() {
     # $1=key $2=file $3=default
-    local val
-    val=$(grep -E "^[[:space:]]*$1[[:space:]]*=" "$2" 2>/dev/null | tail -n1 | cut -d'=' -f2- | tr -d ' \r\t')
-    [ -z "$val" ] && val="$3"
-    printf '%s' "$val"
+    # 纯 shell 读取。原实现每条配置 fork grep/tail/cut/tr 四个进程，Android 上
+    # 单次约 28ms，status 要读 40 条，累计 1 秒以上。
+    local key="$1" file="$2" def="${3:-}" line rest val="" found=0
+    if [ "$file" = "$MAIN_CONF" ] && [ "$AP_MC_LOADED" = 1 ]; then
+        eval "val=\${MC_${key}-}"
+        if [ -n "$val" ]; then printf '%s' "$val"; else printf '%s' "$def"; fi
+        return 0
+    fi
+    if [ "$file" = "$TIMING_CONF" ] && [ "$AP_TC_LOADED" = 1 ]; then
+        eval "val=\${TC_${key}-}"
+        if [ -n "$val" ]; then printf '%s' "$val"; else printf '%s' "$def"; fi
+        return 0
+    fi
+    [ -r "$file" ] || { printf '%s' "$def"; return 0; }
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in *=*) ;; *) continue ;; esac
+        rest="${line%%=*}"
+        while :; do
+            case "$rest" in
+                ' '*) rest="${rest#?}" ;;
+                "$AP_TAB"*) rest="${rest#?}" ;;
+                *' ') rest="${rest%?}" ;;
+                *"$AP_TAB") rest="${rest%?}" ;;
+                *) break ;;
+            esac
+        done
+        [ "$rest" = "$key" ] || continue
+        val="${line#*=}"
+        while :; do
+            case "$val" in
+                ' '*|"$AP_TAB"*) val="${val#?}" ;;
+                *' '|*"$AP_TAB"|*"$AP_CR") val="${val%?}" ;;
+                *) break ;;
+            esac
+        done
+        found=1
+    done < "$file"
+    if [ "$found" = 1 ] && [ -n "$val" ]; then printf '%s' "$val"; else printf '%s' "$def"; fi
 }
 
 path_is_child_of() {
@@ -196,7 +352,10 @@ set_conf_val() {
         END { if (!updated) print key "=" value }
     ' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 644 "$tmp" 2>/dev/null
-    mv -f "$tmp" "$file"
+    mv -f "$tmp" "$file" || return 1
+    [ "$file" = "$MAIN_CONF" ] && AP_MC_LOADED=0
+    [ "$file" = "$TIMING_CONF" ] && AP_TC_LOADED=0
+    return 0
 }
 
 set_config_cmd() {
@@ -228,6 +387,7 @@ set_config_cmd() {
         echo '{"status":"error","message":"config replace failed"}'
         return 1
     }
+    AP_MC_LOADED=0
     sync_module_prop
     echo '{"status":"ok"}'
 }
@@ -817,6 +977,8 @@ EOF_STATS
         chmod 644 "$init_tmp" 2>/dev/null
         mv -f "$init_tmp" "$STATS_JSON" || rm -f "$init_tmp"
     fi
+
+    ap_conf_snapshot
 }
 
 # ---------------------------------------------------------------- 引擎清理
@@ -957,7 +1119,7 @@ engine_lists() {
 sync_module_status() {
     # 管理器里显示的模块说明：KernelSU 用官方的配置项覆盖说明，不再改写 module.prop 文件。
     local master dirs files last_time status_tag desc ksud
-    master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
+    master=${MC_master_switch:-true}
     dirs=$(counter_get "目录")
     files=$(counter_get "文件")
     last_time=$(stats_time_field "等待首次清理")
@@ -1896,9 +2058,9 @@ apply_services() {
     init_env
     local master timed screenoff lowpct
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
-    timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
-    screenoff=$(get_conf_val "screen_off_cleaning" "$MAIN_CONF" "true")
-    lowpct=$(get_conf_val "low_storage_percent" "$MAIN_CONF" "10")
+    timed=${MC_timed_cleaning:-true}
+    screenoff=${MC_screen_off_cleaning:-true}
+    lowpct=${MC_low_storage_percent:-10}
     case "$lowpct" in ''|*[!0-9]*) lowpct=0 ;; esac
 
     if [ "$master" = "false" ]; then
@@ -1930,6 +2092,9 @@ daemons_scan() {
     DAEMON_MAIN=false
     DAEMON_SMART=false
     DAEMON_LOG=false
+    if [ ! -e "$MODDIR/bin/MainControl" ] && [ ! -e "$MODDIR/bin/SmartClear" ] && [ ! -e "$MODDIR/bin/LogClear" ]; then
+        return 0
+    fi
     local pids="" p cmd
     if command -v pgrep >/dev/null 2>&1; then
         pids=$(pgrep -f "$MODDIR/bin/" 2>/dev/null)
@@ -2109,49 +2274,48 @@ get_status_json() {
     local datasaver qenabled qdays minbat chargedep maxtemp
     master=$(get_conf_val "master_switch" "$MAIN_CONF" "true")
     timed=$(get_conf_val "timed_cleaning" "$MAIN_CONF" "true")
-    mt=$(get_conf_val "mt_cleaning" "$MAIN_CONF" "true")
-    logc=$(get_conf_val "log_cleaning" "$MAIN_CONF" "true")
-    logsize=$(get_conf_val "log_purge_size" "$MAIN_CONF" "5M")
-    modres=$(get_conf_val "module_residue_cleaning" "$MAIN_CONF" "true")
-    blacklistc=$(get_conf_val "blacklist_cleaning" "$MAIN_CONF" "true")
-    apk=$(get_conf_val "apk_cleaning" "$MAIN_CONF" "true")
-    deepc=$(get_conf_val "deep_cleaning" "$MAIN_CONF" "true")
+    mt=${MC_mt_cleaning:-true}
+    logc=${MC_log_cleaning:-true}
+    logsize=${MC_log_purge_size:-5M}
+    modres=${MC_module_residue_cleaning:-true}
+    blacklistc=${MC_blacklist_cleaning:-true}
+    apk=${MC_apk_cleaning:-true}
+    deepc=${MC_deep_cleaning:-true}
     screenoff=$(get_conf_val "screen_off_cleaning" "$MAIN_CONF" "true")
     lowpct=$(get_conf_val "low_storage_percent" "$MAIN_CONF" "10")
     case "$lowpct" in 0|5|10|15|20|30|40|50) ;; *) lowpct=10 ;; esac
-    datasaver=$(get_conf_val "data_saver_mode" "$MAIN_CONF" "false")
-    qenabled=$(get_conf_val "quarantine_enabled" "$MAIN_CONF" "true")
-    qdays=$(get_conf_val "quarantine_days" "$MAIN_CONF" "3")
+    datasaver=${MC_data_saver_mode:-false}
+    qenabled=${MC_quarantine_enabled:-true}
+    qdays=${MC_quarantine_days:-3}
     case "$qdays" in 1|3|7|14|30) ;; *) qdays=3 ;; esac
-    minbat=$(get_conf_val "min_battery_percent" "$MAIN_CONF" "20")
+    minbat=${MC_min_battery_percent:-20}
     case "$minbat" in 0|10|15|20|30|40|50) ;; *) minbat=20 ;; esac
-    chargedep=$(get_conf_val "charge_only_deep" "$MAIN_CONF" "false")
-    maxtemp=$(get_conf_val "max_temp_c" "$MAIN_CONF" "42")
+    chargedep=${MC_charge_only_deep:-false}
+    maxtemp=${MC_max_temp_c:-42}
     case "$maxtemp" in 0|38|40|42|45|48) ;; *) maxtemp=42 ;; esac
 
-    # 布尔值规范化，保证 JSON 合法
-    norm_bool() { case "$1" in true) echo true ;; false) echo false ;; *) echo "$2" ;; esac }
-    master=$(norm_bool "$master" true)
-    timed=$(norm_bool "$timed" true)
-    mt=$(norm_bool "$mt" true)
-    logc=$(norm_bool "$logc" true)
-    modres=$(norm_bool "$modres" true)
-    blacklistc=$(norm_bool "$blacklistc" true)
-    apk=$(norm_bool "$apk" true)
-    deepc=$(norm_bool "$deepc" true)
-    screenoff=$(norm_bool "$screenoff" true)
-    datasaver=$(norm_bool "$datasaver" false)
-    qenabled=$(norm_bool "$qenabled" true)
-    chargedep=$(norm_bool "$chargedep" false)
+    # 布尔值规范化，保证 JSON 合法（直接 case，免去命令替换 fork）
+    case "$master" in true|false) ;; *) master=true ;; esac
+    case "$timed" in true|false) ;; *) timed=true ;; esac
+    case "$mt" in true|false) ;; *) mt=true ;; esac
+    case "$logc" in true|false) ;; *) logc=true ;; esac
+    case "$modres" in true|false) ;; *) modres=true ;; esac
+    case "$blacklistc" in true|false) ;; *) blacklistc=true ;; esac
+    case "$apk" in true|false) ;; *) apk=true ;; esac
+    case "$deepc" in true|false) ;; *) deepc=true ;; esac
+    case "$screenoff" in true|false) ;; *) screenoff=true ;; esac
+    case "$datasaver" in true|false) ;; *) datasaver=false ;; esac
+    case "$qenabled" in true|false) ;; *) qenabled=true ;; esac
+    case "$chargedep" in true|false) ;; *) chargedep=false ;; esac
     case "$logsize" in 512K|1M|2M|5M|10M) ;; 5MB) logsize=5M ;; 2MB) logsize=2M ;; 10MB) logsize=10M ;; *) logsize=5M ;; esac
 
     local t1 m1 w1 t2 m2 w2
-    t1=$(get_conf_val "Set_Time1" "$TIMING_CONF" "0")
-    m1=$(get_conf_val "Set_minute1" "$TIMING_CONF" "00")
-    w1=$(get_conf_val "Set_weekday1" "$TIMING_CONF" "*")
-    t2=$(get_conf_val "Set_Time2" "$TIMING_CONF" "")
-    m2=$(get_conf_val "Set_minute2" "$TIMING_CONF" "")
-    w2=$(get_conf_val "Set_weekday2" "$TIMING_CONF" "*")
+    t1=${TC_Set_Time1:-0}
+    m1=${TC_Set_minute1:-00}
+    w1=${TC_Set_weekday1:-*}
+    t2=${TC_Set_Time2:-}
+    m2=${TC_Set_minute2:-}
+    w2=${TC_Set_weekday2:-*}
 
     # 配置值进入 JSON 前统一做白名单校验，避免手工配置破坏 JSON。
     case "$t1" in ''|*[!0-9]*) t1=0 ;; esac
@@ -2173,28 +2337,40 @@ get_status_json() {
     case "$w2" in *[!0-9,-*]*|'') w2='*' ;; esac
     valid_weekday_spec "$w2" || w2='*'
 
-    local dirs files
-    dirs=$(counter_get "目录")
-    files=$(counter_get "文件")
+    local dirs=0 files=0 cline ck cv
+    if [ -r "$COUNTER_FILE" ]; then
+        while IFS= read -r cline || [ -n "$cline" ]; do
+            case "$cline" in *=*) ;; *) continue ;; esac
+            ck="${cline%%=*}"
+            cv="${cline#*=}"
+            case "$cv" in ''|*[!0-9]*) cv=0 ;; esac
+            case "$ck" in
+                目录) dirs=$cv ;;
+                文件) files=$cv ;;
+            esac
+        done < "$COUNTER_FILE"
+    fi
 
     local total_runs total_freed_kb observed_space_increase_kb last_run_files last_run_dirs last_clean_time
     local total_freed_bytes last_run_freed_bytes freed_by_category
-    total_runs=$(stats_field "total_runs" 0)
-    total_freed_kb=$(stats_field "total_freed_kb" 0)
-    observed_space_increase_kb=$(stats_field "observed_space_increase_kb" 0)
-    if stats_has_field "total_freed_bytes" && ! stats_field_is_negative "total_freed_bytes"; then
-        total_freed_bytes=$(stats_field "total_freed_bytes" 0)
+    ap_stats_load
+    ap_stat_num total_runs 0; total_runs=$_SN
+    ap_stat_num total_freed_kb 0; total_freed_kb=$_SN
+    ap_stat_num observed_space_increase_kb 0; observed_space_increase_kb=$_SN
+    if ap_stat_has_num total_freed_bytes && ! ap_stat_neg total_freed_bytes; then
+        ap_stat_num total_freed_bytes 0; total_freed_bytes=$_SN
     else
         # 旧版 Stats.json 缺少该字段或曾因 32 位溢出变成负数时，按类别累计的实际字节补齐展示；
         # 下次清理会把这个值连同新增量写回 Stats.json。
         total_freed_bytes=$(cat_stats_total_bytes)
     fi
-    last_run_freed_bytes=$(stats_field "last_run_freed_bytes" 0)
+    ap_stat_num last_run_freed_bytes 0; last_run_freed_bytes=$_SN
     total_freed_bytes=$(max_uint "$total_freed_bytes" "$last_run_freed_bytes")
     freed_by_category=$(cat_stats_json)
-    last_run_files=$(stats_field "last_run_files" 0)
-    last_run_dirs=$(stats_field "last_run_dirs" 0)
-    last_clean_time=$(json_escape "$(stats_time_field "尚未执行")")
+    ap_stat_num last_run_files 0; last_run_files=$_SN
+    ap_stat_num last_run_dirs 0; last_run_dirs=$_SN
+    ap_stat_str last_clean_time "尚未执行"
+    last_clean_time=$(json_escape "$_SS")
 
     local pid_main pid_smart pid_log pid_cron pid_interval scheduler trigger_last trigger_running
     daemons_scan
@@ -2218,11 +2394,11 @@ get_status_json() {
     fi
 
     local s_mode s_interval s_unit s_next
-    s_mode=$(get_conf_val "Set_Mode" "$TIMING_CONF" "daily")
+    s_mode=${TC_Set_Mode:-daily}
     case "$s_mode" in daily|interval) ;; *) s_mode=daily ;; esac
-    s_interval=$(get_conf_val "Set_Interval" "$TIMING_CONF" "6")
+    s_interval=${TC_Set_Interval:-6}
     case "$s_interval" in ''|*[!0-9]*) s_interval=6 ;; esac
-    s_unit=$(get_conf_val "Set_Interval_Unit" "$TIMING_CONF" "hour")
+    s_unit=${TC_Set_Interval_Unit:-hour}
     case "$s_unit" in minute|hour|day) ;; *) s_unit=hour ;; esac
     # daily 模式也要给出下次执行时间，之前这里直接置 0，界面永远显示"尚未计算"
     case "$s_mode" in
@@ -2231,20 +2407,22 @@ get_status_json() {
         *)        s_next=0 ;;
     esac
 
-    local disk_info disk_total_kb disk_used_kb disk_avail_kb
-    disk_info=$(df -Pk /data 2>/dev/null | awk 'NR==2{print}')
-    disk_total_kb=$(printf '%s\n' "$disk_info" | awk '{print $2}')
-    disk_used_kb=$(printf '%s\n' "$disk_info" | awk '{print $3}')
-    disk_avail_kb=$(printf '%s\n' "$disk_info" | awk '{print $4}')
+    local df_out df_line disk_total_kb disk_used_kb disk_avail_kb
+    df_out=$(df -Pk /data 2>/dev/null)
+    df_line=${df_out#*$AP_NL}
+    set -- $df_line
+    disk_total_kb=${2:-}
+    disk_used_kb=${3:-}
+    disk_avail_kb=${4:-}
     # df 读不到时输出 0，由界面显示“无法读取”，不返回虚构的容量。
     case "$disk_total_kb" in ''|*[!0-9]*) disk_total_kb=0 ;; esac
     case "$disk_used_kb" in ''|*[!0-9]*) disk_used_kb=0 ;; esac
     case "$disk_avail_kb" in ''|*[!0-9]*) disk_avail_kb=0 ;; esac
 
     local bl_count wl_count mt_count log_size_bytes
-    bl_count=$(grep -vE '^[[:space:]]*(#|$)' "$BLACKLIST" 2>/dev/null | wc -l | tr -d ' ')
-    wl_count=$(grep -vE '^[[:space:]]*(#|$)' "$WHITELIST" 2>/dev/null | wc -l | tr -d ' ')
-    mt_count=$(grep -vE '^[[:space:]]*(#|$)' "$MTLIST" 2>/dev/null | wc -l | tr -d ' ')
+    ap_count_rules "$BLACKLIST"; bl_count=$_CNT
+    ap_count_rules "$WHITELIST"; wl_count=$_CNT
+    ap_count_rules "$MTLIST"; mt_count=$_CNT
     case "$bl_count" in ''|*[!0-9]*) bl_count=0 ;; esac
     case "$wl_count" in ''|*[!0-9]*) wl_count=0 ;; esac
     case "$mt_count" in ''|*[!0-9]*) mt_count=0 ;; esac
@@ -2573,8 +2751,31 @@ scan_cmd() {
             "$eng" brand
             ;;
         appsize)
-            local lim="${3:-25}"
+            # 引擎要遍历全部应用目录（本机 3.7s 冷 / 0.4s 热）。结果按 limit 缓存：
+            # 有缓存且未过期（180s）直接返回；过期先返回旧值再后台刷新；
+            # 传第 4 个参数 refresh 可强制重扫。
+            local lim="${3:-25}" fresh="${4:-}"
             case "$lim" in ''|*[!0-9]*) lim=25 ;; esac
+            local acache="$CONFIG_DIR/.appsize_cache_$lim.json" atmp
+            local now mt
+            now=$(date +%s)
+            if [ "$fresh" != refresh ] && [ -s "$acache" ]; then
+                mt=$(stat -c %Y "$acache" 2>/dev/null)
+                case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
+                if [ $((now - mt)) -ge 180 ]; then
+                    atmp="$acache.tmp.$$"
+                    ( "$eng" appsize --limit "$lim" > "$atmp" 2>/dev/null && [ -s "$atmp" ] && mv -f "$atmp" "$acache" || rm -f "$atmp" ) >/dev/null 2>&1 &
+                fi
+                cat "$acache" 2>/dev/null
+                return 0
+            fi
+            atmp="$acache.tmp.$$"
+            if "$eng" appsize --limit "$lim" > "$atmp" 2>/dev/null && [ -s "$atmp" ]; then
+                mv -f "$atmp" "$acache" 2>/dev/null
+                cat "$acache" 2>/dev/null
+                return 0
+            fi
+            rm -f "$atmp" 2>/dev/null
             "$eng" appsize --limit "$lim"
             ;;
         storage)
@@ -3065,6 +3266,10 @@ case "$1" in
         ;;
     set_config)
         set_config_cmd "$@"
+        ;;
+    set_config_apply)
+        # set_config + apply 合并为一次进程，省掉 WebUI 的一次桥调用与一次 init_env
+        set_config_cmd "$@" && apply_services
         ;;
     preview_cleanup)
         preview_cleanup
