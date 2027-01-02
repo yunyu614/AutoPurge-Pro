@@ -1219,7 +1219,7 @@ body.ui-ready .page.active { animation: none; }
  * ::before 本体隐去（背景透明），折射交给 ::after 水滴层：
  *  - backdrop-filter 引用 SVG 滤镜 #tabDropLens（feDisplacementMap + 透镜位移图），
  *    把下面的标签图标、文字、底栏底色像隔着水一样弯折放大
- *  - 叠极薄的高光/焦散渐变和镜面内缘环，保持整体透明，不做不透明填充
+ *  - 不画高光、不画内缘环、不填渐变色，保持整体透明，只靠折射体现水滴
  *  - 折射只在 pressing/dragging 生效，松手回到普通胶囊，平时零开销
  */
 .tab-bar.pressing::before,
@@ -1250,17 +1250,12 @@ body.ui-ready .page.active { animation: none; }
 .tab-bar.pressing::after,
 .tab-bar.dragging::after {
   opacity: 1;
-  -webkit-backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.15) brightness(1.04);
-  backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.15) brightness(1.04);
-  background:
-    radial-gradient(24% 28% at 30% 20%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.38) 44%, rgba(255, 255, 255, 0) 72%),
-    radial-gradient(38% 24% at 62% 96%, rgba(var(--accent-rgb), 0.30) 0%, rgba(var(--accent-rgb), 0) 72%),
-    radial-gradient(100% 100% at 50% 50%, rgba(255, 255, 255, 0) 64%, rgba(255, 255, 255, 0.26) 94%);
-  box-shadow:
-    inset 0 1px 1.2px rgba(255, 255, 255, 0.95),
-    inset 0 -2px 6px rgba(255, 255, 255, 0.42),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.40),
-    0 4px 12px rgba(0, 0, 0, 0.16);
+  /* 只有折射本身：不画高光、不画边环、不画内部渐变，透明水体 */
+  -webkit-backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.12) brightness(1.02);
+  backdrop-filter: url(#tabDropLens) blur(0.25px) saturate(1.12) brightness(1.02);
+  background: none;
+  /* 只留贴近背景的一层极淡投影，让水滴有落在底栏上的体积感 */
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 .tab-bar.pressing::after { transition: transform 0.12s ease-out, opacity 0.12s ease-out; }
 .tab-bar.dragging::after { transition: none; }
